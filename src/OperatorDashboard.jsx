@@ -12,6 +12,13 @@ import {
   addDoc,
   runTransaction,
 } from "firebase/firestore";
+import {
+  BarChart, Bar, XAxis, YAxis, PieChart, Pie, Cell, Tooltip, ResponsiveContainer
+} from "recharts";
+
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+
 import "./OperatorDashboard.css";
 
 function OperatorDashboard({ onLogout }) {
@@ -49,57 +56,67 @@ function OperatorDashboard({ onLogout }) {
     return () => clearInterval(timer);
   }, []);
   const [openAlert, setOpenAlert] = useState(null);
-  
+  const [fromDashboard, setFromDashboard] = useState(false);
+  const [showReportMenu, setShowReportMenu] = useState(false);
+  const [deliveryReportType, setDeliveryReportType] = useState("all");
 
   useEffect(() => {
-  let unsubscribeOrders;
+    setShowReportMenu(false);
+  }, [activePage]);
+  const [alertPage, setAlertPage] = useState(1);
+  const alertRowsPerPage = 5;
+  const [newOrderPage, setNewOrderPage] = useState(1);
+  const [processingPage, setProcessingPage] = useState(1);
+  const [inventoryPage, setInventoryPage] = useState(1);
+  const inventoryRowsPerPage = 5;
+  const [deliveryPage, setDeliveryPage] = useState(1);
+  const deliveryRowsPerPage = 5;
+  const processingRowsPerPage = 5;
+  const newOrderRowsPerPage = 5;
 
-  const fetchData = async () => {
-    try {
-      // =========================
-      // REAL-TIME ORDERS
-      // =========================
-      unsubscribeOrders = onSnapshot(
-        collection(db, "orders"),
-        (snapshot) => {
-          const orders = snapshot.docs.map((doc) => ({
-            id: doc.id,
-            ...doc.data(),
-          }));
-
-          setImportedOrders(orders);
-        },
-        (error) => {
-          console.error("Error listening to orders:", error);
-        }
-      );
-
-      // =========================
-      // FETCH INVENTORY
-      // =========================
-      const inventorySnapshot = await getDocs(
-        collection(db, "inventory")
-      );
-
-      const inventory = inventorySnapshot.docs.map((doc) => ({
+  useEffect(() => {
+  const unsubscribeOrders = onSnapshot(
+    collection(db, "orders"),
+    (snapshot) => {
+      const orders = snapshot.docs.map((doc) => ({
         id: doc.id,
         ...doc.data(),
       }));
 
-      console.log("Inventory from Firebase:", inventory);
+      setImportedOrders(orders);
+    },
+    (error) => {
+      console.error("Error listening to orders:", error);
+    }
+  );
+
+  const unsubscribeInventory = onSnapshot(
+    collection(db, "inventory"),
+    (snapshot) => {
+      const inventory = snapshot.docs
+        .map((doc) => {
+          const data = doc.data();
+
+          return {
+            ...data,
+            id: doc.id,
+            Last_Updated: data.Last_Updated?.toDate
+              ? data.Last_Updated.toDate().toISOString()
+              : data.Last_Updated || "",
+          };
+        })
+        .filter((item) => item.Is_Deleted !== true);
 
       setInventoryData(inventory);
-    } catch (error) {
-      console.error("Error fetching data:", error);
+    },
+    (error) => {
+      console.error("Error listening to inventory:", error);
     }
-  };
-
-  fetchData();
+  );
 
   return () => {
-    if (unsubscribeOrders) {
-      unsubscribeOrders();
-    }
+    unsubscribeOrders();
+    unsubscribeInventory();
   };
 }, []);
 
@@ -144,16 +161,36 @@ const filteredNewOrders = newOrders.filter((order) => {
   return matchesSearch && matchesPlatform;
 });
 
-const processingOrders = importedOrders.filter((order) =>
-  [
-    "Processing",
-    "Preparing",
-    "Prepared",
-    "Waiting QC",
-    "Rejected by QC",
-    "Hold",
-  ].includes(order.Order_Status)
+const totalNewOrderPages = Math.max(
+  1,
+  Math.ceil(filteredNewOrders.length / newOrderRowsPerPage)
 );
+
+const currentNewOrderPage = Math.min(
+  newOrderPage,
+  totalNewOrderPages
+);
+
+useEffect(() => {
+  setNewOrderPage(1);
+}, [filteredNewOrders.length]);
+
+const processingOrders = importedOrders
+  .filter((order) =>
+    [
+      "Processing",
+      "Preparing",
+      "Prepared",
+      "Waiting QC",
+      "Rejected by QC",
+      "Hold",
+    ].includes(order.Order_Status)
+  )
+  .sort(
+    (a, b) =>
+      (Date.parse(b.Processed_At) || 0) -
+      (Date.parse(a.Processed_At) || 0)
+  );
 
 const filteredProcessingOrders = processingOrders.filter((order) => {
   const searchText = processingSearch.toLowerCase();
@@ -172,6 +209,22 @@ const filteredProcessingOrders = processingOrders.filter((order) => {
 
   return matchesSearch && matchesStatus;
 });
+
+const totalProcessingPages = Math.max(
+  1,
+  Math.ceil(
+    filteredProcessingOrders.length / processingRowsPerPage
+  )
+);
+
+const currentProcessingPage = Math.min(
+  processingPage,
+  totalProcessingPages
+);
+
+useEffect(() => {
+  setProcessingPage(1);
+}, [processingSearch, processingStatusFilter]);
 
 const deliveryOrders = importedOrders.filter((order) => {
   const qcPassed =
@@ -225,7 +278,16 @@ const filteredDeliveryOrders = deliveryOrders.filter((order) => {
 
   const matchesStatus =
     deliveryStatusFilter === "All" ||
-    deliveryStatus === deliveryStatusFilter;
+    deliveryStatus === deliveryStatusFilter ||
+    (
+      deliveryStatusFilter === "Issues" &&
+      [
+        "Delivery Delayed",
+        "Not Received",
+        "Returned",
+        "Canceled"
+      ].includes(deliveryStatus)
+    );
 
   return matchesSearch && matchesStatus;
 });
@@ -262,12 +324,33 @@ const isDeliveryHistory = (order) => {
   );
 };
 
+const deliverySummaryOrders = deliveryOrders.filter(
+  (order) =>
+    showDeliveryHistory
+      ? isDeliveryHistory(order)
+      : !isDeliveryHistory(order)
+);
+
 const displayedDeliveryOrders = filteredDeliveryOrders.filter(
   (order) =>
     showDeliveryHistory
       ? isDeliveryHistory(order)
       : !isDeliveryHistory(order)
 );
+
+const totalDeliveryPages = Math.max(
+  1,
+  Math.ceil(displayedDeliveryOrders.length / deliveryRowsPerPage)
+);
+
+const currentDeliveryPage = Math.min(
+  deliveryPage,
+  totalDeliveryPages
+);
+
+useEffect(() => {
+  setDeliveryPage(1);
+}, [deliverySearch, deliveryStatusFilter, showDeliveryHistory]);
 
 
 const updateInventoryStock = async (inventoryItem, stockUpdates) => {
@@ -312,197 +395,137 @@ const handleProcessOrder = async (
 ) => {
   if (!orderToProcess) return;
 
-  const orderItems = Array.isArray(orderToProcess.items)
-  ? orderToProcess.items
-  : [
-      {
-        Product_Code: orderToProcess.Product_Code || "",
-        Product_Name: orderToProcess.Product_Name || "",
-        Quantity: Number(orderToProcess.Quantity || 0),
-      },
-    ];
+  const orderRef = doc(
+  db,
+  "orders",
+  orderToProcess.Order_ID
+);
 
   try {
-    let enoughStock = true;
+  await runTransaction(db, async (transaction) => {
+    const orderSnapshot = await transaction.get(orderRef);
 
-    // Check every product in the order
-    for (const item of orderItems) {
-      const orderProductCode = String(
-        item.Product_Code || ""
+    if (!orderSnapshot.exists()) {
+      throw new Error("Order not found.");
+    }
+
+    const latestOrder = orderSnapshot.data();
+
+    if (
+      latestOrder.Stock_Status === "Reserved" ||
+      !["New Order", "Hold"].includes(
+        latestOrder.Order_Status || "New Order"
       )
-        .trim()
-        .toUpperCase();
-
-      const inventoryItem = inventorySource.find((stock) => {
-        const stockCode = String(stock.Product_Code || "")
-          .trim()
-          .toUpperCase();
-
-        const stockName = String(stock.Product_Name || "")
-          .trim()
-          .toUpperCase();
-
-        const orderName = String(item.Product_Name || "")
-          .trim()
-          .toUpperCase();
-
-        return (
-          stockCode === orderProductCode ||
-          stockName === orderName
-        );
-      });
-
-      if (!inventoryItem) {
-        console.log(
-          "Inventory product not found:",
-          item.Product_Code
-        );
-
-        enoughStock = false;
-        break;
-      }
-
-      const availableStock = Number(
-        inventoryItem.Available_Stock || 0
-      );
-
-      const orderQty = Number(item.Quantity || 0);
-
-      console.log("STOCK CHECK:", {
-        productCode: item.Product_Code,
-        availableStock,
-        orderQty,
-      });
-
-      if (availableStock < orderQty) {
-        enoughStock = false;
-        break;
-      }
+    ) {
+      return;
     }
 
-    const processedAt = new Date().toISOString();
+    const orderItems =
+      Array.isArray(latestOrder.items) &&
+      latestOrder.items.length > 0
+        ? latestOrder.items
+        : [
+            {
+              Product_Code: latestOrder.Product_Code || "",
+              Product_Name: latestOrder.Product_Name || "",
+              Quantity: Number(latestOrder.Quantity || 0),
+            },
+          ];
 
-    // =========================
-    // STOCK ENOUGH
-    // =========================
-    if (enoughStock) {
+    const requiredStock = new Map();
+let enoughStock = true;
 
-      for (const item of orderItems) {
-        const orderProductCode = String(
-          item.Product_Code || ""
-        )
-          .trim()
-          .toUpperCase();
+const normalize = (value) =>
+  String(value || "").trim().toUpperCase();
 
-        const inventoryItem = inventorySource.find((stock) => {
-          const stockCode = String(stock.Product_Code || "")
-            .trim()
-            .toUpperCase();
+for (const item of orderItems) {
+  const code = normalize(item.Product_Code);
+  const name = normalize(item.Product_Name);
+  const qty = Number(item.Quantity || 0);
 
-          const stockName = String(stock.Product_Name || "")
-            .trim()
-            .toUpperCase();
+  if (!Number.isSafeInteger(qty) || qty <= 0) {
+    throw new Error("Invalid order quantity.");
+  }
 
-          const orderName = String(item.Product_Name || "")
-            .trim()
-            .toUpperCase();
+  const inventoryItem =
+    inventorySource.find(
+      (stock) => code && normalize(stock.Product_Code) === code
+    ) ||
+    inventorySource.find(
+      (stock) => name && normalize(stock.Product_Name) === name
+    );
 
-          return (
-            stockCode === orderProductCode ||
-            stockName === orderName
-          );
-        });
+  if (!inventoryItem) {
+    enoughStock = false;
+    break;
+  }
 
-        if (!inventoryItem) {
-          throw new Error(
-            `Inventory not found for ${item.Product_Code}`
-          );
-        }
+  requiredStock.set(
+    inventoryItem.id,
+    (requiredStock.get(inventoryItem.id) || 0) + qty
+  );
+}
 
-        const productRef = doc(
-          db,
-          "inventory",
-          inventoryItem.id
-        );
+const stockUpdates = [];
+const processedAt = new Date().toISOString();
 
-        const stockData = inventoryItem;
+if (enoughStock) {
+  for (const [productId, qty] of requiredStock) {
+    const productRef = doc(db, "inventory", productId);
+    const snapshot = await transaction.get(productRef);
 
-        const qty = Number(item.Quantity || 0);
-
-        const newReserved =
-          Number(stockData.Reserved_Stock || 0) + qty;
-
-        const newAvailable =
-          Number(stockData.Available_Stock || 0) - qty;
-
-        await updateInventoryStock(inventoryItem, {
-          Reserved_Stock: newReserved,
-          Available_Stock: newAvailable,
-        });
-
-      }
-
-      await setDoc(
-        doc(db, "orders", orderToProcess.Order_ID),
-        {
-          Order_Status: "Processing",
-          Stock_Status: "Reserved",
-          Processed_At: processedAt,
-        },
-        { merge: true }
-      );
-
-
-      setImportedOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.Order_ID === orderToProcess.Order_ID
-            ? {
-                ...order,
-                Order_Status: "Processing",
-                Stock_Status: "Reserved",
-                Processed_At: processedAt,
-              }
-            : order
-        )
-      );
-
+    if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+      enoughStock = false;
+      break;
     }
 
-    // =========================
-    // STOCK NOT ENOUGH
-    // =========================
-    else {
+    const data = snapshot.data();
+    const current = Number(data.Current_Stock || 0);
+    const reserved = Number(data.Reserved_Stock || 0);
+    const available = current - reserved;
 
-      await setDoc(
-        doc(db, "orders", orderToProcess.Order_ID),
-        {
-          Order_Status: "Hold",
-          Stock_Status: "Waiting Stock",
-          Processed_At: processedAt,
-        },
-        { merge: true }
-      );
-
-      setImportedOrders((prevOrders) =>
-        prevOrders.map((order) =>
-          order.Order_ID === orderToProcess.Order_ID
-            ? {
-                ...order,
-                Order_Status: "Hold",
-                Stock_Status: "Waiting Stock",
-                Processed_At: processedAt,
-              }
-            : order
-        )
-      );
+    if (available < qty) {
+      enoughStock = false;
+      break;
     }
 
-    setSelectedOrder(null);
+    stockUpdates.push({
+      productRef,
+      updates: {
+        Reserved_Stock: reserved + qty,
+        Available_Stock: available - qty,
+        Last_Updated: processedAt,
+      },
+    });
+  }
+}
+
+if (enoughStock) {
+  for (const stock of stockUpdates) {
+    transaction.update(stock.productRef, stock.updates);
+  }
+
+  transaction.update(orderRef, {
+    Order_Status: "Processing",
+    Stock_Status: "Reserved",
+    Processed_At: processedAt,
+  });
+} else {
+  transaction.update(orderRef, {
+    Order_Status: "Hold",
+    Stock_Status: "Waiting Stock",
+    Processed_At: processedAt,
+  });
+}
+
+    });
+
+setSelectedOrder(null);
 
   } catch (error) {
-    console.error("Error processing order:", error);
-  }
-};
+      console.error("Error processing order:", error);
+    }
+  };
 
 
 const importInventoryFromMaster = async () => {
@@ -546,9 +569,19 @@ const importInventoryFromMaster = async () => {
     const inventoryList = Object.values(latestStock);
 
     for (const item of inventoryList) {
-      const currentStock = Number(item.Ending_Stock || 0);
+    const productRef = doc(
+      db, "inventory", String(item.Product_Code)
+    );
 
-      await setDoc(
+    const existingProduct = await getDoc(productRef);
+
+    if (existingProduct.exists()) {
+      continue;
+    }
+
+    const currentStock = Number(item.Ending_Stock || 0);
+
+        await setDoc(
         doc(db, "inventory", String(item.Product_Code)),
         {
           Product_Code: String(item.Product_Code),
@@ -561,6 +594,7 @@ const importInventoryFromMaster = async () => {
           Lead_Time_Days: Number(item.Lead_Time_Days || 0),
           Stock_Year: Number(item.Year),
           Stock_Month: Number(item.Month_Number),
+          Last_Updated: new Date().toISOString(),
         },
         { merge: true }
       );
@@ -583,7 +617,17 @@ const syncInventoryToFirebase = async () => {
     const inventoryData = result.data || result;
 
     for (const item of inventoryData) {
-      await setDoc(
+    const productRef = doc(
+      db, "inventory", String(item.Product_Code)
+    );
+
+    const existingProduct = await getDoc(productRef);
+
+    if (existingProduct.exists()) {
+      continue;
+    }
+
+    await setDoc(
         doc(db, "inventory", item.Product_Code),
         {
           Product_Code: item.Product_Code,
@@ -596,6 +640,7 @@ const syncInventoryToFirebase = async () => {
           Lead_Time_Days: item.Lead_Time_Days,
           Stock_Year: item.Stock_Year,
           Stock_Month: item.Stock_Month,
+          Last_Updated: new Date().toISOString(),
         },
         { merge: true }
       );
@@ -747,131 +792,130 @@ const handleSendBackToQC = async (order) => {
 
 const handleDeliveryStatus = async (order, newStatus) => {
   try {
+    const orderRef = doc(db, "orders", order.Order_ID);
     const updatedAt = new Date().toISOString();
 
-    if (newStatus === "Delivered") {
-      for (const item of order.items || []) {
-        const inventoryItem = inventoryData.find((stock) => {
-          const stockCode = String(stock.Product_Code || "")
-            .trim()
-            .toUpperCase();
+    const statusChanged = await runTransaction(db, async (transaction) => {
+    const orderSnapshot = await transaction.get(orderRef);
 
-          const stockName = String(stock.Product_Name || "")
-            .trim()
-            .toUpperCase();
-
-          const orderCode = String(item.Product_Code || "")
-            .trim()
-            .toUpperCase();
-
-          const orderName = String(item.Product_Name || "")
-            .trim()
-            .toUpperCase();
-
-          return stockCode === orderCode || stockName === orderName;
-        });
-
-        if (!inventoryItem) continue;
-
-        const qty = Number(item.Quantity || 0);
-
-        const currentStock = Number(
-          inventoryItem.Current_Stock || 0
-        );
-
-        const reservedStock = Number(
-          inventoryItem.Reserved_Stock || 0
-        );
-
-        const newCurrentStock = Math.max(
-          0,
-          currentStock - qty
-        );
-
-        const newReservedStock = Math.max(
-          0,
-          reservedStock - qty
-        );
-
-        const newAvailableStock =
-          newCurrentStock - newReservedStock;
-
-        const productRef = doc(
-          db,
-          "inventory",
-          inventoryItem.id
-        );
-
-        await setDoc(
-          productRef,
-          {
-            Current_Stock: newCurrentStock,
-            Reserved_Stock: newReservedStock,
-            Available_Stock: newAvailableStock,
-            Last_Updated: updatedAt,          },
-          { merge: true }
-        );
-
-        setInventoryData((prevInventory) =>
-          prevInventory.map((stock) =>
-            stock.id === inventoryItem.id
-              ? {
-                  ...stock,
-                  Current_Stock: newCurrentStock,
-                  Reserved_Stock: newReservedStock,
-                  Available_Stock: newAvailableStock,
-                  Last_Updated: updatedAt,
-                }
-              : stock
-          )
-        );
-      }
+    if (!orderSnapshot.exists()) {
+      throw new Error("Order not found.");
     }
 
-    await setDoc(
-      doc(db, "orders", order.Order_ID),
-      {
-        Delivery_Status: newStatus,
-        Delivery_Updated_At: updatedAt,
-        ...(newStatus === "Delivered" && order.Delivery_Status !== "Delivered"
-          ? { Delivered_At: updatedAt }
-          : {}),
-      },
-      { merge: true }
-    );
+    const latestOrder = orderSnapshot.data();
 
-    
-if (
-  [
-    "Delivery Delayed",
-    "Not Received",
-    "Returned",
-    "Canceled",
-  ].includes(newStatus) &&
-  order.Delivery_Status !== newStatus
-) {
-  await addDoc(collection(db, "delivery_issues"), {
-    Order_ID: order.Order_ID,
-    Customer_Name: order.Customer_Name || "-",
-    items: order.items || [],
-    Delivery_Issue_Type: newStatus,
-    Delivery_Issue_At: updatedAt,
-    Source: "Operator",
+    if (latestOrder.Delivery_Status === newStatus) {
+      return false;
+    }
+
+  if (
+    newStatus === "Delivered" &&
+    latestOrder.Delivery_Status !== "Delivered" &&
+    !latestOrder.Delivered_At
+  ) {
+    const requiredStock = new Map();
+
+    const normalize = (value) =>
+      String(value || "").trim().toUpperCase();
+
+    const orderItems = latestOrder.items?.length
+      ? latestOrder.items
+      : [latestOrder];
+
+    for (const item of orderItems) {
+      const code = normalize(item.Product_Code);
+      const name = normalize(item.Product_Name);
+      const qty = Number(item.Quantity || 0);
+
+      const inventoryItem =
+        inventoryData.find(
+          (stock) => code && normalize(stock.Product_Code) === code
+        ) ||
+        inventoryData.find(
+          (stock) => name && normalize(stock.Product_Name) === name
+        );
+
+      if (!inventoryItem) {
+        throw new Error("Inventory product not found.");
+      }
+
+      if (!Number.isSafeInteger(qty) || qty <= 0) {
+        throw new Error("Invalid quantity.");
+      }
+
+      requiredStock.set(
+        inventoryItem.id,
+        (requiredStock.get(inventoryItem.id) || 0) + qty
+      );
+    }
+
+    const stockUpdates = [];
+
+    for (const [productId, qty] of requiredStock) {
+      const productRef = doc(db, "inventory", productId);
+      const snapshot = await transaction.get(productRef);
+
+      if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+        throw new Error("Product no longer exists.");
+      }
+
+      const data = snapshot.data();
+      const current = Number(data.Current_Stock || 0);
+      const reserved = Number(data.Reserved_Stock || 0);
+
+      if (current < qty || reserved < qty) {
+        throw new Error("Insufficient reserved stock.");
+      }
+
+      stockUpdates.push({
+        productRef,
+        updates: {
+          Current_Stock: current - qty,
+          Reserved_Stock: reserved - qty,
+          Available_Stock: current - reserved,
+          Last_Updated: updatedAt,
+        },
+      });
+    }
+
+    for (const stock of stockUpdates) {
+      transaction.update(stock.productRef, stock.updates);
+    }
+  }
+
+      transaction.update(orderRef, {
+      Delivery_Status: newStatus,
+      Delivery_Updated_At: updatedAt,
+      ...(newStatus === "Delivered" && !latestOrder.Delivered_At
+        ? { Delivered_At: updatedAt }
+        : {}),
+    });
+
+    if (
+      [
+        "Delivery Delayed",
+        "Not Received",
+        "Returned",
+        "Canceled",
+      ].includes(newStatus)
+    ) {
+      const issueRef = doc(collection(db, "delivery_issues"));
+
+      transaction.set(issueRef, {
+        Order_ID: order.Order_ID,
+        Customer_Name: latestOrder.Customer_Name || "-",
+        items: latestOrder.items || [],
+        Delivery_Issue_Type: newStatus,
+        Delivery_Issue_At: updatedAt,
+        Source: "Operator",
+      });
+    }
+
+    return true;
   });
-}
 
+  if (!statusChanged) return;
 
-    setImportedOrders((prevOrders) =>
-      prevOrders.map((item) =>
-        item.Order_ID === order.Order_ID
-          ? {
-              ...item,
-              Delivery_Status: newStatus,
-              Delivery_Updated_At: updatedAt,
-            }
-          : item
-      )
-    );
   } catch (error) {
     console.error("Error updating delivery status:", error);
     alert("Failed to update delivery status.");
@@ -925,6 +969,20 @@ const filteredInventory = inventoryData.filter((item) => {
 
   return matchesSearch && matchesFilter;
 });
+
+const totalInventoryPages = Math.max(
+  1,
+  Math.ceil(filteredInventory.length / inventoryRowsPerPage)
+);
+
+const currentInventoryPage = Math.min(
+  inventoryPage,
+  totalInventoryPages
+);
+
+useEffect(() => {
+  setInventoryPage(1);
+}, [inventorySearch, stockFilter]);
 
 const criticalStockCount = inventoryData.filter((item) => {
   const available = Number(item.Available_Stock || 0);
@@ -1054,39 +1112,54 @@ const handleAddStock = async () => {
 
   const qtyToAdd = Number(addStockQty);
 
-  if (!qtyToAdd || qtyToAdd <= 0) {
+  if (!Number.isSafeInteger(qtyToAdd) || qtyToAdd <= 0) {
     alert("Please enter a valid quantity.");
     return;
   }
 
   try {
-    const currentStock = Number(
-      selectedStockItem.Current_Stock || 0
-    );
+   const productRef = doc(
+  db, "inventory", selectedStockItem.id
+);
 
-    const reservedStock = Number(
-      selectedStockItem.Reserved_Stock || 0
-    );
+const updatedProduct = await runTransaction(
+  db,
+  async (transaction) => {
+    const snapshot = await transaction.get(productRef);
 
-    const newCurrentStock = currentStock + qtyToAdd;
+    if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+      throw new Error("Product no longer exists.");
+    }
+
+    const data = snapshot.data();
+
+    const newCurrentStock =
+      Number(data.Current_Stock || 0) + qtyToAdd;
 
     const newAvailableStock =
-      newCurrentStock - reservedStock;
+      newCurrentStock - Number(data.Reserved_Stock || 0);
 
-    await updateInventoryStock(selectedStockItem, {
+    const updates = {
       Current_Stock: newCurrentStock,
       Available_Stock: newAvailableStock,
-    });
+      Last_Updated: new Date().toISOString(),
+    };
+
+    transaction.update(productRef, updates);
+
+    return {
+      ...data,
+      ...updates,
+      id: snapshot.id,
+    };
+  }
+);
 
     const latestInventory = inventoryData.map((item) =>
-  item.id === selectedStockItem.id
-    ? {
-        ...item,
-        Current_Stock: newCurrentStock,
-        Available_Stock: newAvailableStock,
-      }
-    : item
-);
+      item.id === updatedProduct.id
+        ? updatedProduct
+        : item
+    );
 
 await recheckHoldOrders(latestInventory);
 
@@ -1099,7 +1172,7 @@ await recheckHoldOrders(latestInventory);
 
   } catch (error) {
     console.error("Error adding stock:", error);
-    alert("Failed to add stock.");
+    alert(error.message || "Failed to add stock.");
   }
 };
 
@@ -1223,12 +1296,230 @@ const handleSendForRecheck = async () => {
   }
 };
 
+const generateReport = (action) => {
+  const pdf = new jsPDF("landscape", "mm", "a4");
+
+  const reports = {
+    dashboard: {
+      title: "Operator Dashboard",
+      head: ["Category", "Total"],
+      rows: [
+        ["New Orders", newOrders.length],
+        ["Processing", processingCount],
+        ["Waiting QC", waitingQCCount],
+        ["QC Rejected", rejectedByQCCount],
+        ["Total Products", totalProducts],
+        ["Low Stock Alerts", lowStockAlertCount],
+        ["Delivered", deliveredCount],
+        ["Delivery Issues", deliveryProblemOrders.length],
+      ],
+    },
+
+    newOrders: {
+      title: "New Orders",
+      head: ["Order ID", "Customer", "Platform", "Status"],
+      rows: newOrders.map((order) => [
+        order.Order_ID,
+        order.Customer_Name,
+        order.Platform || "-",
+        order.Order_Status || "New Order",
+      ]),
+    },
+
+    processing: {
+      title: "Order Processing",
+      head: ["Order ID", "Customer", "Order Status", "Stock Status"],
+      rows: processingOrders.map((order) => [
+        order.Order_ID,
+        order.Customer_Name,
+        order.Order_Status,
+        order.Stock_Status || "-",
+      ]),
+    },
+
+    inventory: {
+      title: "Inventory",
+      head: [
+        "Product Code",
+        "Product Name",
+        "Current Stock",
+        "Reserved Stock",
+        "Available Stock",
+      ],
+      rows: inventoryData.map((item) => [
+        item.Product_Code,
+        item.Product_Name,
+        item.Current_Stock,
+        item.Reserved_Stock,
+        item.Available_Stock,
+      ]),
+    },
+
+    delivery: {
+  title:
+    deliveryReportType === "current"
+      ? "Current Delivery"
+      : deliveryReportType === "history"
+      ? "Delivery History"
+      : "All Deliveries",
+
+  head: ["Order ID", "Customer", "Delivery Status"],
+
+  rows: deliveryOrders
+    .filter((order) => {
+      if (deliveryReportType === "current") {
+        return !isDeliveryHistory(order);
+      }
+
+      if (deliveryReportType === "history") {
+        return isDeliveryHistory(order);
+      }
+
+      return true;
+    })
+    .map((order) => [
+      order.Order_ID,
+      order.Customer_Name,
+      order.Delivery_Status || "Ready",
+    ]),
+},
+  };
+
+  const report = reports[activePage] || reports.dashboard;
+
+  pdf.setFillColor(72, 35, 53);
+  pdf.rect(0, 0, 297, 32, "F");
+
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFontSize(22);
+  pdf.text("KasyTrack 360", 14, 13);
+
+  pdf.setFontSize(13);
+  pdf.text(report.title + " Report", 14, 24);
+
+  pdf.setTextColor(57, 33, 46);
+  pdf.setFontSize(10);
+
+  pdf.text(
+    "Generated: " + new Date().toLocaleString("en-GB"),
+    14,
+    42
+  );
+
+  autoTable(pdf, {
+    startY: 49,
+    head: [report.head],
+    body: report.rows,
+    theme: "grid",
+      didParseCell: (data) => {
+    if (
+      activePage === "inventory" &&
+      data.section === "body"
+    ) {
+      const available = Number(data.row.raw[4]);
+
+      if (available <= 0) {
+        data.cell.styles.fillColor = [252, 224, 224];
+        data.cell.styles.textColor = [185, 28, 28];
+        data.cell.styles.fontStyle = "bold";
+      }
+    }
+  },
+    headStyles: {
+      fillColor: [117, 70, 93],
+      textColor: [255, 255, 255],
+    },
+    alternateRowStyles: {
+      fillColor: [248, 244, 246],
+    },
+    styles: {
+      fontSize: 10,
+      cellPadding: 4,
+    },
+  });
+
+  const filename =
+    `KasyTrack 360_Operator_${report.title.replaceAll(" ", "_")}_${todayDate}.pdf`;
+
+  if (action === "download") {
+    pdf.save(filename);
+  } else {
+    const url = pdf.output("bloburl");
+    window.open(url, "_blank");
+  }
+
+  setShowReportMenu(false);
+};
+
+const renderReportButton = () => (
+  <div className="operator-report-wrapper">
+    <button
+      className="operator-report-btn"
+      onClick={() => setShowReportMenu(!showReportMenu)}
+    >
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      >
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M8 13h8M8 17h8" />
+      </svg>
+
+      Report <span>▾</span>
+    </button>
+
+    {showReportMenu && (
+      <div className="operator-report-menu">
+
+        {activePage === "delivery" && (
+          <div className="delivery-report-options">
+
+            <strong>Select Report Type</strong>
+
+            {[
+              { value: "current", label: "Current Delivery" },
+              { value: "history", label: "Delivery History" },
+              { value: "all", label: "All Deliveries" }
+            ].map((option) => (
+              <label key={option.value}>
+                <input
+                  type="radio"
+                  name="deliveryReportType"
+                  value={option.value}
+                  checked={deliveryReportType === option.value}
+                  onChange={(e) =>
+                    setDeliveryReportType(e.target.value)
+                  }
+                />
+                {option.label}
+              </label>
+            ))}
+
+          </div>
+        )}
+
+        <button onClick={() => generateReport("view")}>
+          View
+        </button>
+
+        <button onClick={() => generateReport("download")}>
+          Download
+        </button>
+      </div>
+    )}
+  </div>
+);
+
   return (
     <div className="operator-layout">
 
       <aside className="operator-sidebar">
         <div>
-          <h2 className="operator-brand">OrderAI</h2>
+          <h2 className="operator-brand">KasyTrack 360</h2>
 
           <nav>
 
@@ -1238,7 +1529,11 @@ const handleSendForRecheck = async () => {
                   ? "operator-active"
                   : ""
               }
-              onClick={() => setActivePage("dashboard")}
+              onClick={() => {
+                setFromDashboard(false);
+                setOpenAlert(null);
+                setActivePage("dashboard");
+              }}
             >
               Dashboard
             </a>
@@ -1270,7 +1565,10 @@ const handleSendForRecheck = async () => {
                     ? "operator-active"
                     : ""
                 }
-                onClick={() => setActivePage("inventory")}
+                onClick={() => {
+                  setFromDashboard(false);
+                  setActivePage("inventory");
+                }}
                 >
                 Inventory
                 </a>
@@ -1280,22 +1578,13 @@ const handleSendForRecheck = async () => {
                     ? "operator-active"
                     : ""
                 }
-                onClick={() => setActivePage("delivery")}
+                onClick={() => {
+                  setFromDashboard(false);
+                  setActivePage("delivery");
+                }}
                 >
                 Delivery Status
                 </a>
-  
-            <a
-                className={
-                    activePage === "reports"
-                    ? "operator-active"
-                    : ""
-                }
-                onClick={() => setActivePage("reports")}
-                >
-                Reports
-                </a>
-
           </nav>
         </div>
 
@@ -1308,7 +1597,16 @@ const handleSendForRecheck = async () => {
       </aside>
 
 
-      <main className="operator-main">
+      <main
+        className={`operator-main ${
+          activePage === "dashboard" && openAlert
+            ? "operator-alert-mode"
+            : ""
+        } ${activePage === "newOrders" ? "operator-new-orders-mode" : ""}
+          ${activePage === "processing" ? "operator-processing-mode" : ""}
+          ${activePage === "inventory" ? "operator-inventory-mode" : ""}
+          ${activePage === "delivery" ? "operator-delivery-mode" : ""}`}
+      >
 
         {/* =========================
             DASHBOARD
@@ -1316,16 +1614,68 @@ const handleSendForRecheck = async () => {
 
         {activePage === "dashboard" && (
           <>
-            <div className="operator-topbar">
+            <div className="operator-topbar operator-dashboard-header">
 
-              <div>
+              <div className="operator-dashboard-date">
+                <div className="operator-date-top">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="3" y="5" width="18" height="16" rx="2" />
+                    <path d="M16 3v4M8 3v4M3 10h18" />
+                  </svg>
+
+                  <span>
+                    {new Date().toLocaleDateString("en-GB", {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric"
+                    })}
+                  </span>
+                </div>
+
+                <span className="operator-dashboard-day">
+                  {new Date().toLocaleDateString("en-GB", {
+                    weekday: "long"
+                  })}
+                </span>
+              </div>
+
+              <svg
+                className="operator-header-wave"
+                viewBox="0 0 1400 100"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M-90 110 Q230 -65 580 110 M820 110 Q1150 -65 1490 110"
+                  stroke="#FFFFFF"
+                  strokeWidth="45"
+                  opacity="0.16"
+                  fill="none"
+                />
+                <path
+                  d="M-45 120 Q260 -35 630 120 M770 120 Q1160 -35 1450 120"
+                  stroke="#FFFFFF"
+                  strokeWidth="25"
+                  opacity="0.13"
+                  fill="none"
+                />
+              </svg>
+
+              <div className="operator-dashboard-heading">
                 <h1>Operator Dashboard</h1>
-                <p>
-                  Daily Order Processing & Inventory Operations
-                </p>
+                <p>Welcome back, Operator!</p>
               </div>
 
               <div className="operator-profile">
+                 {renderReportButton()}
 
                 <div className="operator-profile-circle">
                   O
@@ -1338,514 +1688,547 @@ const handleSendForRecheck = async () => {
 
               </div>
             </div>
+              
+            {/* OPERATIONAL ALERTS */}
+            <div className="operator-alerts-overview">
 
-
-            <div className="operator-summary-grid">
-
-              <div className="operator-card">
-                <p>New Orders</p>
-                <h2>{newOrders.length}</h2>
-
-                <span className="operator-pink">
-                  Waiting to process
-                </span>
-              </div>
-
-
-              <div className="operator-card">
-                <p>Processing</p>
-                <h2>{processingCount}</h2>
-
-                <span className="operator-blue">
-                  In progress
-                </span>
-              </div>
-
-
-              <div className="operator-card">
-                <p>Waiting for QC</p>
-                <h2>{waitingQCCount}</h2>
-
-                <span className="operator-yellow">
-                  Pending inspection
-                </span>
-              </div>
-
-
-              <div className="operator-card">
-                <p>Low Stock Alerts</p>
-                <h2>{lowStockAlertCount}</h2>
-
-                <span className="operator-red">
-                  Attention required
-                </span>
-              </div>
-
-            </div>
-
-
-            <div className="operator-dashboard-grid">
-
-              <div className="operator-panel">
-
-                <h3>
-                  Order Processing Flow
-                </h3>
-
-              <div
-                className="operator-flow"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                  gap: "20px",
-                  alignItems: "center",
-                }}
-              >
-                  
-              {[
-                { label: "New Orders", count: newOrders.length, color: "#fce7f3", text: "#be185d", col: 1, row: 1, arrow: "right" },
-                { label: "Processing", count: processingCount, color: "#dbeafe", text: "#1d4ed8", col: 2, row: 1, arrow: "right" },
-                { label: "Preparing", count: preparingCount, color: "#fef3c7", text: "#92400e", col: 3, row: 1, arrow: "down" },
-                { label: "Waiting QC", count: waitingQCCount, color: "#ede9fe", text: "#6d28d9", col: 3, row: 2, arrow: "left" },
-                { label: "Ready for Delivery", count: readyDeliveryCount, color: "#fce7f3", text: "#be185d", col: 2, row: 2, arrow: "left" },
-                { label: "Out for Delivery", count: outForDeliveryCount, color: "#dbeafe", text: "#1d4ed8", col: 1, row: 2, arrow: "down" },
-                { label: "Delivered", count: deliveredCount, color: "#dcfce7", text: "#166534", col: 1, row: 3, arrow: null },
-              ]
-
-                .map((step) => (
-                  <div
-                    key={step.label}
-                    style={{
-                      gridColumn: step.col,
-                      gridRow: step.row,
-                      position: "relative",
-                      background: step.color,
-                      color: step.text,
-                      borderRadius: "12px",
-                      padding: "20px 8px",
-                      textAlign: "center",
-                      minWidth: 0,
-                    }}
-                  >
-                    <h2 style={{ margin: "0 0 8px" }}>{step.count}</h2>
-
-                    <p style={{ margin: 0, fontSize: "12px", fontWeight: 600 }}>
-                      {step.label}
-                    </p>
-
-                    {step.arrow === "right" && (
-                      <span
-                        style={{
-                          position: "absolute",
-                          right: "-12px",
-                          top: "50%",
-                          transform: "translateY(-50%)",
-                          fontSize: "18px",
-                          color: "#888",
-                          zIndex: 2,
-                        }}
-                      >
-                        →
-                      </span>
-                    )}
-
-                    {step.arrow === "left" && (
-                      <span
-                        style={{
-                          position: "absolute",
-                          left: "-12px",
-                          top: "50%",
-                          transform: "translateY(-50%)",
-                          fontSize: "18px",
-                          color: "#888",
-                          zIndex: 2,
-                        }}
-                      >
-                        ←
-                      </span>
-                    )}
-
-                    {step.arrow === "down" && (
-                      <span
-                        style={{
-                          position: "absolute",
-                          bottom: "-17px",
-                          left: "50%",
-                          transform: "translateX(-50%)",
-                          fontSize: "22px",
-                          color: "#888",
-                          zIndex: 2,
-                        }}
-                      >
-                        ↓
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-
-
-
-              </div>
-
-
-              <div className="operator-panel">
-
-                
               <h3>Operational Alerts</h3>
 
-              
-              {deliveryProblemOrders.length > 0 && (
-                <div className="operator-alert operator-danger-alert">
-                  <div
-                    className="operator-alert-header"
-                    onClick={() =>
+              <div className="operator-alerts-grid">
+
+                {[
+                  {
+                    label: "Delivery Issues",
+                    count: deliveryProblemOrders.length,
+                    key: "deliveryProblems",
+                    color: "#FFB9C0",
+                    icon: "truck",
+                    rows: deliveryProblemOrders
+                  },
+                  {
+                    label: "QC Rejected",
+                    count: qcRejectedOrders.length,
+                    key: "qcRejected",
+                    color: "#FFB9C0",
+                    icon: "clipboard",
+                    rows: qcRejectedOrders
+                  },
+                  {
+                    label: "Pending Orders",
+                    count: pendingOrders.length,
+                    key: "pendingOrders",
+                    color: "#F3CB87",
+                    icon: "clock",
+                    rows: pendingOrders
+                  },
+                  {
+                    label: "Low Stock Alerts",
+                    count: lowStockAlertCount,
+                    key: "lowStock",
+                    color: "#F3CB87",
+                    icon: "package",
+                    rows: [...outOfStockProducts, ...lowStockProducts]
+                  }
+                ].map((alert) => (
+
+                  <button
+                    type="button"
+                    key={alert.key}
+                    className={`operator-alert-card ${
+                      openAlert === alert.key ? "selected-alert" : ""
+                    }`}
+                    onClick={() => {
+                      setAlertPage(1);
                       setOpenAlert(
-                        openAlert === "deliveryProblems" ? null : "deliveryProblems"
-                      )
-                    }
-                  >
-                    <div>
-                      <strong>Delivery Problems: </strong>
-                      <span>
-                        {deliveryProblemOrders.length} order(s) have delivery problems.
-                      </span>
-                    </div>
-
-                    <span className="operator-alert-toggle">
-                      {openAlert === "deliveryProblems" ? "−" : "+"}
-                    </span>
-                  </div>
-
-                  {openAlert === "deliveryProblems" && (
-                    <ul className="operator-alert-list">
-                      {deliveryProblemOrders.map((order) => (
-                        <li key={order.Order_ID}>
-                          <strong>{order.Order_ID}</strong>
-                          {" — "}
-                          {order.Customer_Name || "-"}
-                          {" — "}
-                          <span style={{ color: "#dc3545" }}>
-                            {order.Delivery_Status}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-
-
-              
-              {outOfStockProducts.length === 0 &&
-              lowStockProducts.length === 0 &&
-              pendingOrders.length === 0 &&
-              deliveryProblemOrders.length === 0 &&
-              qcRejectedOrders.length === 0 &&
-              !recentlyUpdatedStock ? (
-
-                <div className="operator-alert operator-success-alert">
-                  <strong>No Active Alerts</strong>
-                  <p>All operations are currently running smoothly.</p>
-                </div>
-              ) : (
-                <>
-
-                
-              {qcRejectedOrders.length > 0 && (
-                <div className="operator-alert operator-danger-alert">
-                  <div
-                    className="operator-alert-header"
-                    onClick={() =>
-                      setOpenAlert(
-                        openAlert === "qcRejected" ? null : "qcRejected"
-                      )
-                    }
-                  >
-                    <div>
-                      <strong>QC Rejected Orders: </strong>
-                      <span>
-                        {qcRejectedOrders.length} order(s) require correction.
-                      </span>
-                    </div>
-
-                    <span className="operator-alert-toggle">
-                      {openAlert === "qcRejected" ? "−" : "+"}
-                    </span>
-                  </div>
-
-                  {openAlert === "qcRejected" && (
-                    <ul className="operator-alert-list">
-                      {qcRejectedOrders.map((order) => (
-                        <li key={order.Order_ID}>
-                          <strong>{order.Order_ID}</strong>
-                          {" — "}
-                          {order.Customer_Name || "-"}
-                          {" — "}
-                          <span style={{ color: "#dc3545" }}>
-                            Rejected by QC
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-
-
-                  {outOfStockProducts.length > 0 && (
-                    <div className="operator-alert operator-danger-alert">
-                      <div
-                        className="operator-alert-header"
-                        onClick={() =>
-                          setOpenAlert(openAlert === "outOfStock" ? null : "outOfStock")
-                        }
-                      >
-                        <div>
-                          <strong>Out of Stock: </strong>
-                          <span>
-                            {outOfStockProducts.length} product(s) are out of stock.
-                          </span>
-                        </div>
-
-                        <span className="operator-alert-toggle">
-                          {openAlert === "outOfStock" ? "−" : "+"}
-                        </span>
-                      </div>
-
-                      {openAlert === "outOfStock" && (
-                        <ul className="operator-alert-list">
-                          {outOfStockProducts.map((item) => (
-                            <li key={item.id || item.Product_Code}>
-                              {item.Product_Name || item.Product_Code} — 0 units available
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {lowStockProducts.length > 0 && (
-                    <div className="operator-alert operator-danger-alert">
-                      <div
-                        className="operator-alert-header"
-                        onClick={() =>
-                          setOpenAlert(openAlert === "lowStock" ? null : "lowStock")
-                        }
-                      >
-                        <div>
-                          <strong>Low Stock: </strong>
-                          <span>
-                            {lowStockProducts.length} product(s) are running low.
-                          </span>
-                        </div>
-
-                        <span className="operator-alert-toggle">
-                          {openAlert === "lowStock" ? "−" : "+"}
-                        </span>
-                      </div>
-
-                      {openAlert === "lowStock" && (
-                        <ul className="operator-alert-list">
-                          {lowStockProducts.map((item) => (
-                            <li key={item.id || item.Product_Code}>
-                              {item.Product_Name || item.Product_Code} —{" "}
-                              {Number(item.Available_Stock || 0)} units available
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {pendingOrders.length > 0 && (
-                    <div className="operator-alert operator-warning-alert">
-                      <div
-                        className="operator-alert-header"
-                        onClick={() =>
-                          setOpenAlert(openAlert === "pendingOrders" ? null : "pendingOrders")
-                        }
-                      >
-                        
-                    <div>
-                      <strong>Order Pending: </strong>
-                      <span>
-                        {pendingOrders.length} order(s) have been waiting for more than 2 hours.
-                      </span>
-                    </div>
-
-
-                        <span className="operator-alert-toggle">
-                          {openAlert === "pendingOrders" ? "−" : "+"}
-                        </span>
-                      </div>
-
-                      {openAlert === "pendingOrders" && (
-                        <ul className="operator-alert-list">
-                          {pendingOrders.map((order) => (
-                            <li key={order.Order_ID}>
-                              {order.Order_ID} — {order.Customer_Name || "Unknown Customer"}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {recentlyUpdatedStock && (
-                    <div className="operator-alert operator-success-alert">
-                      <div
-                        className="operator-alert-header"
-                        onClick={() =>
-                          setOpenAlert(openAlert === "stockUpdated" ? null : "stockUpdated")
-                        }
-                      >
-                        
-                    <div>
-                      <strong>Stock Updated: </strong>
-                      <span>1 recent stock update detected.</span>
-                    </div>
-
-
-                        <span className="operator-alert-toggle">
-                          {openAlert === "stockUpdated" ? "−" : "+"}
-                        </span>
-                      </div>
-
-                      {openAlert === "stockUpdated" && (
-                        <ul className="operator-alert-list">
-                          <li>
-                            {recentlyUpdatedStock.Product_Name ||
-                              recentlyUpdatedStock.Product_Code}{" "}
-                            — updated on{" "}
-                            {new Date(recentlyUpdatedStock.Last_Updated).toLocaleString("en-GB")}
-                          </li>
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {recentlyUpdatedStock && (
-                <div className="operator-alert operator-success-alert">
-                  <strong>Stock Updated</strong>
-
-                  <p>
-                    Inventory for{" "}
-                    {recentlyUpdatedStock.Product_Name ||
-                      recentlyUpdatedStock.Product_Code}{" "}
-                    was last updated on{" "}
-                    {new Date(
-                      recentlyUpdatedStock.Last_Updated
-                    ).toLocaleString("en-GB")}.
-                  </p>
-                </div>
-              )}
-
-
-              </div>
-
-            </div>
-
-
-            <div className="operator-panel">
-
-              <div className="operator-section-header">
-
-                <h3>
-                  Current Orders
-                </h3>
-
-              </div>
-
-
-              
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Order ID</th>
-                      <th>Customer</th>
-                      <th>Product</th>
-                      <th>Status</th>
-                      <th>Order Date</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {(() => {
-                      const currentOrders = importedOrders
-                        .filter((order) => {
-                          const completedStatuses = ["Delivered", "Canceled"];
-
-                          return (
-                            !completedStatuses.includes(order.Order_Status) &&
-                            !completedStatuses.includes(order.Delivery_Status)
-                          );
-                        })
-                        .sort((a, b) => {
-                          const dateA = new Date(
-                            `${formatExcelDate(a.Order_Date)} ${a.Order_Time || "00:00"}`
-                          );
-
-                          const dateB = new Date(
-                            `${formatExcelDate(b.Order_Date)} ${b.Order_Time || "00:00"}`
-                          );
-
-                          return (dateB.getTime() || 0) - (dateA.getTime() || 0);
-                        })
-                        .slice(0, 5);
-
-                      return currentOrders.length > 0 ? (
-                        currentOrders.map((order) => {
-                          const productNames = (order.items || [])
-                            .map((item) => item.Product_Name)
-                            .filter(Boolean)
-                            .join(", ");
-
-                          const status =
-                            order.Delivery_Status === "Out for Delivery"
-                              ? "Out for Delivery"
-                              : ["Ready", "Pending Delivery"].includes(order.Delivery_Status)
-                              ? "Ready for Delivery"
-                              : order.Order_Status === "QC Approved"
-                              ? "Ready for Delivery"
-                              : order.Order_Status || "New Order";
-
-                          return (
-                            <tr key={order.id || order.Order_ID}>
-                              <td>{order.Order_ID}</td>
-
-                              <td>{order.Customer_Name || "-"}</td>
-
-                              <td>{productNames || order.Product_Name || "-"}</td>
-
-                              <td>
-                                <span className="operator-status operator-blue-status">
-                                  {status}
-                                </span>
-                              </td>
-
-                              <td>{formatExcelDate(order.Order_Date)}</td>
-                            </tr>
-                          );
-                        })
-                      ) : (
-                        <tr>
-                          <td colSpan={5} style={{ textAlign: "center", padding: "20px" }}>
-                            No active orders.
-                          </td>
-                        </tr>
+                        openAlert === alert.key ? null : alert.key
                       );
-                    })()}
-                  </tbody>
-                </table>
+                    }}
+                  >
 
+                    <div className="operator-alert-card-top">
+
+                      <svg
+                        width="28"
+                        height="28"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke={alert.color}
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+
+                        {alert.icon === "truck" && (
+                          <>
+                            <rect x="1" y="4" width="14" height="12" rx="2"/>
+                            <path d="M15 8h4l4 4v4h-8"/>
+                            <circle cx="5.5" cy="18" r="2.5"/>
+                            <circle cx="18.5" cy="18" r="2.5"/>
+                          </>
+                        )}
+
+                        {alert.icon === "clipboard" && (
+                          <>
+                            <rect x="5" y="4" width="14" height="18" rx="2"/>
+                            <rect x="9" y="2" width="6" height="4" rx="1"/>
+                            <path d="m9 11 6 6m0-6-6 6"/>
+                          </>
+                        )}
+
+                        {alert.icon === "clock" && (
+                          <>
+                            <circle cx="12" cy="12" r="9"/>
+                            <path d="M12 7v5l4 2"/>
+                          </>
+                        )}
+
+                        {alert.icon === "package" && (
+                          <>
+                            <path d="m3 7 9-5 9 5v10l-9 5-9-5z"/>
+                            <path d="m3 7 9 5 9-5M12 12v10"/>
+                            <path d="m7.5 4.5 9 5"/>
+                          </>
+                        )}
+
+                      </svg>
+
+                      <span>
+                        {openAlert === alert.key ? "−" : "↗"}
+                      </span>
+
+                    </div>
+
+                    <h2>{alert.count}</h2>
+                    <p>{alert.label}</p>
+
+                  </button>
+                ))}
+
+              </div>
+            </div>
+
+
+           {!openAlert && (
+              <>
+
+            {/* DASHBOARD VISUAL CHARTS */}
+            <div className="operator-visual-grid">
+
+              {/* ORDER PROCESSING FLOW */}
+              <div className="operator-visual-panel">
+
+                <h3>Order Processing Flow</h3>
+
+                <ResponsiveContainer width="100%" height={300}>
+
+                  <BarChart
+                    layout="vertical"
+                    data={[
+                      { name: "New Orders", count: newOrders.length },
+                      { name: "Processing", count: processingCount },
+                      { name: "Preparing", count: preparingCount },
+                      { name: "Prepared", count: preparedCount },
+                      { name: "Waiting QC", count: waitingQCCount },
+                      { name: "Ready for Delivery", count: readyDeliveryCount },
+                      { name: "Out for Delivery", count: outForDeliveryCount },
+                      { name: "Delivered", count: deliveredCount }
+                    ]}
+                    margin={{ top: 10, right: 35, bottom: 5, left: 10 }}
+                  >
+
+                    <XAxis
+                      type="number"
+                      allowDecimals={false}
+                      hide
+                    />
+
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={145}
+                      tick={{ fontSize: 12, fill: "#39212E" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+
+                    <Tooltip
+                      cursor={{ fill: "#F4EAF0" }}
+                    />
+
+                    <Bar
+                      dataKey="count"
+                      name="Orders"
+                      fill="#75465D"
+                      radius={[0, 5, 5, 0]}
+                      barSize={19}
+                      minPointSize={1}
+                      label={{
+                        position: "right",
+                        fill: "#39212E",
+                        fontSize: 12
+                      }}
+                      background={{
+                        fill: "#E5D5DD",
+                        radius: 5
+                      }}
+                    />
+
+                  </BarChart>
+
+                </ResponsiveContainer>
+
+              </div>
+
+
+              {/* INVENTORY HEALTH */}
+              <div
+                className="operator-visual-panel operator-inventory-clickable"
+                onClick={() => {
+                  setFromDashboard(true);
+                  setActivePage("inventory");
+                }}
+              >
+
+                <h3>Inventory Health</h3>
+
+                <div className="operator-inventory-donut">
+
+                  <ResponsiveContainer width="100%" height={215}>
+
+                    <PieChart>
+
+                      <Pie
+                        data={[
+                          { name: "Stable", value: stableStockCount },
+                          { name: "Low Stock", value: lowOnlyStockCount },
+                          {
+                            name: "Critical / Out of Stock",
+                            value: criticalStockCount + outOfStockCount
+                          }
+                        ]}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={65}
+                        outerRadius={91}
+                        stroke="none"
+                      >
+
+                        <Cell fill="#609C84"/>
+                        <Cell fill="#D9A64D"/>
+                        <Cell fill="#D65365"/>
+
+                      </Pie>
+
+                      <Tooltip/>
+
+                    </PieChart>
+
+                  </ResponsiveContainer>
+
+                  <div className="operator-donut-center">
+                    <h2>{totalProducts}</h2>
+                    <span>Total Products</span>
+                  </div>
+
+                </div>
+
+                <div className="operator-inventory-legend">
+
+                  {[
+                    {
+                      label: "Stable",
+                      count: stableStockCount,
+                      color: "#609C84"
+                    },
+                    {
+                      label: "Low Stock",
+                      count: lowOnlyStockCount,
+                      color: "#D9A64D"
+                    },
+                    {
+                      label: "Critical / Out of Stock",
+                      count: criticalStockCount + outOfStockCount,
+                      color: "#D65365"
+                    }
+                  ].map((item) => (
+
+                    <div
+                      className="operator-legend-row"
+                      key={item.label}
+                    >
+
+                      <span
+                        className="operator-legend-dot"
+                        style={{ background: item.color }}
+                      />
+
+                      <span>{item.label}</span>
+
+                      <strong>{item.count}</strong>
+
+                    </div>
+
+                  ))}
+
+                </div>
+
+              </div>
 
             </div>
+
+
+            {/* DELIVERY OVERVIEW */}
+            <div className="operator-visual-panel operator-delivery-overview">
+
+              <div className="operator-delivery-heading">
+
+              <h3>Delivery Overview</h3>
+
+              <button
+                className="operator-details-btn"
+                onClick={() => {
+                  setFromDashboard(true);
+                  setActivePage("delivery");
+                }}
+              >
+                Details
+              </button>
+
+            </div>
+
+              <div className="operator-delivery-bar">
+
+                {[
+                  {
+                    label: "Delivered",
+                    count: deliveredCount,
+                    color: "#609C84"
+                  },
+                  {
+                    label: "Delivery Issues",
+                    count: deliveryProblemOrders.length,
+                    color: "#C96B7D"
+                  }
+                ].map((item) => (
+
+                  <div
+                    key={item.label}
+                    title={`${item.label}: ${item.count}`}
+                    style={{
+                      width: `${
+                        item.count /
+                        Math.max(
+                          1,
+                          deliveredCount + deliveryProblemOrders.length
+                        ) * 100
+                      }%`,
+                      background: item.color
+                    }}
+                  >
+                    {item.count > 0 && item.count}
+                  </div>
+
+                ))}
+
+              </div>
+
+              <div className="operator-delivery-legend">
+
+                <span>
+                  <i style={{ background: "#609C84" }}/>
+                  Delivered ({deliveredCount})
+                </span>
+
+                <span>
+                  <i style={{ background: "#C96B7D" }}/>
+                  Delivery Issues ({deliveryProblemOrders.length})
+                </span>
+
+              </div>
+
+            </div>
+
+             </>
+            )}
+
+            {openAlert && (() => {
+
+              const alertPages = {
+                deliveryProblems: {
+                  title: "Delivery Issues",
+                  rows: deliveryProblemOrders
+                },
+                qcRejected: {
+                  title: "QC Rejected",
+                  rows: qcRejectedOrders
+                },
+                pendingOrders: {
+                  title: "Pending Orders",
+                  rows: pendingOrders
+                },
+                lowStock: {
+                  title: "Low Stock Alerts",
+                  rows: [...outOfStockProducts, ...lowStockProducts]
+                }
+              };
+
+              const selectedAlert = alertPages[openAlert];
+
+              if (!selectedAlert) return null;
+
+              const isStock = openAlert === "lowStock";
+              const totalAlertPages = Math.max(
+                1,
+                Math.ceil(selectedAlert.rows.length / alertRowsPerPage)
+              );
+
+              const currentAlertPage = Math.min(
+                alertPage,
+                totalAlertPages
+              );
+
+              const paginatedAlertRows = selectedAlert.rows.slice(
+                (currentAlertPage - 1) * alertRowsPerPage,
+                currentAlertPage * alertRowsPerPage
+              );
+
+              return (
+                <div className="operator-alert-page">
+                  <div className="operator-visual-panel">
+
+                    <div className="operator-alert-table-wrapper">
+
+                      <table className="operator-alert-page-table">
+
+                        <thead>
+                          <tr>
+                            <th>
+                              {isStock ? "Product Code" : "Order ID"}
+                            </th>
+
+                            <th>
+                              {isStock ? "Product Name" : "Customer Name"}
+                            </th>
+
+                            <th>
+                              {isStock ? "Available Stock" : "Status"}
+                            </th>
+                          </tr>
+                        </thead>
+
+                        <tbody>
+
+                          {selectedAlert.rows.length === 0 ? (
+
+                            <tr>
+                              <td colSpan={3} style={{ textAlign: "center" }}>
+                                No active alerts.
+                              </td>
+                            </tr>
+
+                          ) : (
+
+                            paginatedAlertRows.map((item, index) => (
+
+                              <tr
+                                key={
+                                  item.id ||
+                                  item.Order_ID ||
+                                  item.Product_Code ||
+                                  index
+                                }
+                              >
+
+                                <td>
+                                  {isStock
+                                    ? item.Product_Code
+                                    : item.Order_ID}
+                                </td>
+
+                                <td>
+                                  {isStock
+                                    ? item.Product_Name
+                                    : item.Customer_Name || "-"}
+                                </td>
+
+                                <td>
+                                  <span className="operator-alert-status">
+
+                                    {isStock
+                                      ? `${Number(item.Available_Stock || 0)} units`
+                                      : openAlert === "qcRejected"
+                                      ? "Rejected by QC"
+                                      : openAlert === "pendingOrders"
+                                      ? "Pending"
+                                      : item.Delivery_Status}
+
+                                  </span>
+                                </td>
+
+                              </tr>
+
+                            ))
+
+                          )}
+
+                        </tbody>
+
+                      </table>
+
+                    </div>
+
+                    <div className="operator-alert-pagination">
+
+                    <span className="operator-alert-showing">
+                      Showing {selectedAlert.rows.length === 0
+                        ? 0
+                        : (currentAlertPage - 1) * alertRowsPerPage + 1}
+                      {" - "}
+                      {Math.min(
+                        currentAlertPage * alertRowsPerPage,
+                        selectedAlert.rows.length
+                      )}
+                      {" of "}
+                      {selectedAlert.rows.length}
+                      {isStock ? " products" : " orders"}
+                    </span>
+
+                    <div className="operator-alert-page-controls">
+
+                      <button
+                        disabled={currentAlertPage === 1}
+                        onClick={() => setAlertPage(currentAlertPage - 1)}
+                      >
+                        &lt;
+                      </button>
+
+                      <span>
+                        {currentAlertPage} / {totalAlertPages}
+                      </span>
+
+                      <button
+                        disabled={currentAlertPage >= totalAlertPages}
+                        onClick={() => setAlertPage(currentAlertPage + 1)}
+                      >
+                        &gt;
+                      </button>
+
+                    </div>
+
+                  </div>
+
+                  </div>
+
+                </div>
+              );
+
+            })()}
+
           </>
         )}
+      
 
 
 
@@ -1860,14 +2243,11 @@ const handleSendForRecheck = async () => {
 
               <div>
                 <h1>New Orders</h1>
-
-                <p>
-                  Review newly received customer orders before processing
-                </p>
               </div>
 
 
               <div className="operator-profile">
+               {renderReportButton()}
 
                 <div className="operator-profile-circle">
                   O
@@ -1885,7 +2265,7 @@ const handleSendForRecheck = async () => {
 
             {/* SUMMARY */}
 
-            <div className="operator-summary-grid">
+            <div className="operator-summary-grid operator-new-orders-summary">
 
               <div className="operator-card">
                 <p>New Orders</p>
@@ -1957,15 +2337,12 @@ const handleSendForRecheck = async () => {
 
             {/* NEW ORDER TABLE */}
 
-            <div className="operator-panel">
-
               <div className="operator-section-header">
 
                 <div>
                   <h3>Incoming Orders</h3>
 
                   <p className="operator-section-subtitle">
-                    Review imported customer orders before processing
                   </p>
                 </div>
 
@@ -2268,12 +2645,12 @@ const handleSendForRecheck = async () => {
                   <option value="Website">Website</option>
                 </select>
 
-              </div>
+                  </div>
 
+                  {/* TABLE */}
 
-              {/* TABLE */}
-
-              <table>
+                  <div className="operator-panel operator-new-orders-table">
+                <table>
 
                 <thead>
 
@@ -2308,8 +2685,12 @@ const handleSendForRecheck = async () => {
                         );
 
                         return dateA - dateB;
-                      })
-                      .map((order, index) => {
+                        })
+                        .slice(
+                          (currentNewOrderPage - 1) * newOrderRowsPerPage,
+                          currentNewOrderPage * newOrderRowsPerPage
+                        )
+                        .map((order, index) => {
 
                         const totalItems =
                           order.items.reduce(
@@ -2329,7 +2710,9 @@ const handleSendForRecheck = async () => {
                             key={order.Order_ID}
                           >
 
-                            <td>{index + 1}</td>
+                            <td>
+                              {(currentNewOrderPage - 1) * newOrderRowsPerPage + index + 1}
+                            </td>
 
                             <td>
                               {formatExcelDate(order.Order_Date)}
@@ -2424,6 +2807,43 @@ const handleSendForRecheck = async () => {
                 </tbody>
 
               </table>
+
+            <div className="operator-alert-pagination">
+
+              <span className="operator-alert-showing">
+                Showing {filteredNewOrders.length === 0
+                  ? 0
+                  : (currentNewOrderPage - 1) * newOrderRowsPerPage + 1}
+                {" - "}
+                {Math.min(
+                  currentNewOrderPage * newOrderRowsPerPage,
+                  filteredNewOrders.length
+                )} of {filteredNewOrders.length} orders
+              </span>
+
+              <div className="operator-alert-page-controls">
+
+                <button
+                  disabled={currentNewOrderPage === 1}
+                  onClick={() => setNewOrderPage(currentNewOrderPage - 1)}
+                >
+                  &lt;
+                </button>
+
+                <span>
+                  {currentNewOrderPage} / {totalNewOrderPages}
+                </span>
+
+                <button
+                  disabled={currentNewOrderPage === totalNewOrderPages}
+                  onClick={() => setNewOrderPage(currentNewOrderPage + 1)}
+                >
+                  &gt;
+                </button>
+
+              </div>
+
+            </div>
 
             </div>
 
@@ -2699,14 +3119,11 @@ const handleSendForRecheck = async () => {
 
             <div>
                 <h1>Order Processing</h1>
-
-                <p>
-                Manage orders currently being prepared for quality inspection
-                </p>
             </div>
 
 
             <div className="operator-profile">
+              {renderReportButton()}
 
                 <div className="operator-profile-circle">
                 O
@@ -2724,44 +3141,73 @@ const handleSendForRecheck = async () => {
 
             {/* SUMMARY */}
 
-            <div className="operator-summary-grid">
+            <div className="operator-summary-grid operator-processing-summary">
 
-            <div className="operator-card">
-              <p>Processing</p>
-              <h2>{processingCount}</h2>
-              <span className="operator-blue">In progress</span>
+              {[
+                {
+                  label: "Processing",
+                  count: processingCount,
+                  status: "Processing",
+                  subtitle: "In progress",
+                  color: "operator-blue"
+                },
+                {
+                  label: "Preparing",
+                  count: preparingCount,
+                  status: "Preparing",
+                  subtitle: "Being prepared",
+                  color: "operator-yellow"
+                },
+                {
+                  label: "Prepared",
+                  count: preparedCount,
+                  status: "Prepared",
+                  subtitle: "Ready for QC",
+                  color: "operator-green"
+                },
+                {
+                  label: "On Hold",
+                  count: holdCount,
+                  status: "Hold",
+                  subtitle: "Requires attention",
+                  color: "operator-red"
+                },
+                {
+                  label: "Rejected by QC",
+                  count: rejectedByQCCount,
+                  status: "Rejected by QC",
+                  subtitle: "Requires recheck",
+                  color: "operator-red"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.status}
+                  className={`operator-card ${
+                    processingStatusFilter === card.status
+                      ? "processing-card-active"
+                      : ""
+                  }`}
+                  onClick={() =>
+                    setProcessingStatusFilter(
+                      processingStatusFilter === card.status
+                        ? "All"
+                        : card.status
+                    )
+                  }
+                >
+                  <p>{card.label}</p>
+                  <h2>{card.count}</h2>
+                  <span className={card.color}>
+                    {card.subtitle}
+                  </span>
+                </button>
+              ))}
+
             </div>
-
-            <div className="operator-card">
-              <p>Preparing</p>
-              <h2>{preparingCount}</h2>
-              <span className="operator-yellow">Being prepared</span>
-            </div>
-
-            <div className="operator-card">
-              <p>Prepared</p>
-              <h2>{preparedCount}</h2>
-              <span className="operator-green">Ready for QC</span>
-            </div>
-
-            <div className="operator-card">
-              <p>On Hold</p>
-              <h2>{holdCount}</h2>
-              <span className="operator-red">Requires attention</span>
-            </div>
-
-            <div className="operator-card">
-              <p>Rejected by QC</p>
-              <h2>{rejectedByQCCount}</h2>
-              <span className="operator-red">Requires recheck</span>
-            </div>
-
-          </div>
 
 
             {/* PROCESSING TABLE */}
-
-            <div className="operator-panel">
 
             <div className="operator-section-header">
 
@@ -2769,7 +3215,6 @@ const handleSendForRecheck = async () => {
                 <h3>Active Order Processing</h3>
 
                 <p className="operator-section-subtitle">
-                    Update order progress before sending the order to QC
                 </p>
                 </div>
 
@@ -2802,7 +3247,8 @@ const handleSendForRecheck = async () => {
             </div>
 
 
-            <table className="operator-processing-table">
+            <div className="operator-panel operator-processing-panel">
+             <table className="operator-processing-table">
 
                 <thead>
 
@@ -2825,26 +3271,10 @@ const handleSendForRecheck = async () => {
 
                   {filteredProcessingOrders.length > 0 ? (
                     [...filteredProcessingOrders]
-                      .sort((a, b) => {
-                        const aRejected = a.Order_Status === "Rejected by QC";
-                        const bRejected = b.Order_Status === "Rejected by QC";
-
-                        if (aRejected !== bRejected) {
-                          return aRejected ? -1 : 1;
-                        }
-
-                        if (aRejected && bRejected) {
-                          return (
-                            new Date(b.QC_Rejected_At || 0) -
-                            new Date(a.QC_Rejected_At || 0)
-                          );
-                        }
-
-                        return (
-                          new Date(b.Processed_At || 0) -
-                          new Date(a.Processed_At || 0)
-                        );
-                      })
+                      .slice(
+                        (currentProcessingPage - 1) * processingRowsPerPage,
+                        currentProcessingPage * processingRowsPerPage
+                      )
                       .map((order) => {
 
                         const itemStockStatus = (order.items || []).map((item) => {
@@ -3081,7 +3511,48 @@ const handleSendForRecheck = async () => {
 
             </table>
 
-            </div>
+        <div className="operator-alert-pagination">
+
+          <span className="operator-alert-showing">
+            Showing {filteredProcessingOrders.length === 0
+              ? 0
+              : (currentProcessingPage - 1) * processingRowsPerPage + 1}
+            {" - "}
+            {Math.min(
+              currentProcessingPage * processingRowsPerPage,
+              filteredProcessingOrders.length
+            )} of {filteredProcessingOrders.length} orders
+          </span>
+
+          <div className="operator-alert-page-controls">
+
+            <button
+              disabled={currentProcessingPage === 1}
+              onClick={() =>
+                setProcessingPage(currentProcessingPage - 1)
+              }
+            >
+              &lt;
+            </button>
+
+            <span>
+              {currentProcessingPage} / {totalProcessingPages}
+            </span>
+
+            <button
+              disabled={currentProcessingPage === totalProcessingPages}
+              onClick={() =>
+                setProcessingPage(currentProcessingPage + 1)
+              }
+            >
+              &gt;
+            </button>
+
+          </div>
+
+        </div>
+
+        </div>
         </>
         )}
 
@@ -3335,6 +3806,19 @@ const handleSendForRecheck = async () => {
         {activePage === "inventory" && (
         <>
 
+          {fromDashboard && (
+            <button
+              className="operator-back-dashboard-btn"
+              onClick={() => {
+                setFromDashboard(false);
+                setOpenAlert(null);
+                setActivePage("dashboard");
+              }}
+            >
+              ←
+            </button>
+          )}
+
         {selectedStockItem && (
           <div className="operator-modal-overlay">
             <div className="operator-modal">
@@ -3420,15 +3904,11 @@ const handleSendForRecheck = async () => {
 
             <div>
               <h1>Inventory</h1>
-
-              <p>
-                Check current stock availability for order processing
-              </p>
-
             </div>
 
 
             <div className="operator-profile">
+  {renderReportButton()}
 
                 <div className="operator-profile-circle">
                 O
@@ -3446,67 +3926,70 @@ const handleSendForRecheck = async () => {
 
             {/* INVENTORY TOP SECTION */}
 
-            <div className="operator-inventory-top-grid">
+            <div className="operator-summary-grid operator-processing-summary operator-inventory-summary">
 
-              {/* LEFT - SUMMARY CARDS */}
-              <div className="operator-inventory-summary-grid">
-
-                <div className="operator-card">
-                  <p>Total Products</p>
-                  <h2>{totalProducts}</h2>
-
-                  <span className="operator-pink">
-                    Active products
+              {[
+                {
+                  label: "Total Products",
+                  count: totalProducts,
+                  status: "All",
+                  subtitle: "Active products",
+                  color: "operator-pink"
+                },
+                {
+                  label: "Available Stock",
+                  count: totalAvailableStock,
+                  status: "Available",
+                  subtitle: "Ready for orders",
+                  color: "operator-green"
+                },
+                {
+                  label: "Low Stock",
+                  count: lowStockCount,
+                  status: "Low Stock",
+                  subtitle: "Monitor closely",
+                  color: "operator-yellow"
+                },
+                {
+                  label: "Out of Stock",
+                  count: outOfStockCount,
+                  status: "Out of Stock",
+                  subtitle: "Cannot process orders",
+                  color: "operator-red"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.status}
+                  className={`operator-card ${
+                    stockFilter === card.status
+                      ? "processing-card-active"
+                      : ""
+                  }`}
+                  onClick={() =>
+                    setStockFilter(
+                      stockFilter === card.status
+                        ? "All"
+                        : card.status
+                    )
+                  }
+                >
+                  <p>{card.label}</p>
+                  <h2>{card.count}</h2>
+                  <span className={card.color}>
+                    {card.subtitle}
                   </span>
-                </div>
-
-
-                <div className="operator-card">
-                  <p>Available Stock</p>
-                  <h2>{totalAvailableStock}</h2>
-
-                  <span className="operator-green">
-                    Ready for orders
-                  </span>
-                </div>
-
-
-                <div className="operator-card">
-                  <p>Low Stock</p>
-                  <h2>{lowStockCount}</h2>
-
-                  <span className="operator-yellow">
-                    Monitor closely
-                  </span>
-                </div>
-
-
-                <div className="operator-card">
-                  <p>Out of Stock</p>
-                  <h2>{outOfStockCount}</h2>
-
-                  <span className="operator-red">
-                    Cannot process orders
-                  </span>
-                </div>
-
-              </div>
+                </button>
+              ))}
 
             </div>
 
-
                 {/* INVENTORY TABLE */}
-
-            <div className="operator-panel">
 
             <div className="operator-section-header">
 
               <div>
                 <h3>Product Inventory</h3>
-
-                <p className="operator-section-subtitle">
-                  View available and reserved stock for active products
-                </p>
               </div>
 
               <div className="operator-import-area">
@@ -3532,6 +4015,9 @@ const handleSendForRecheck = async () => {
 
                         const stockData = XLSX.utils.sheet_to_json(worksheet);
 
+                        let addedCount = 0;
+                        let skippedCount = 0;
+
                         for (const item of stockData) {
                           const productCode = String(item.Product_Code || "").trim();
 
@@ -3539,21 +4025,52 @@ const handleSendForRecheck = async () => {
 
                           const productRef = doc(db, "inventory", productCode);
 
-                          await setDoc(
-                            productRef,
-                            {
+                          const added = await runTransaction(db, async (transaction) => {
+                            const snapshot = await transaction.get(productRef);
+
+                            if (snapshot.exists()) {
+                              return false;
+                            }
+
+                            const currentStock = Number(item.Current_Stock ?? 0);
+                            const reorderLevel = Number(item.Reorder_Level ?? 0);
+                            const safetyStock = Number(item.Safety_Stock ?? 0);
+
+                            if (
+                              [currentStock, reorderLevel, safetyStock].some(
+                                (value) => !Number.isSafeInteger(value) || value < 0
+                              )
+                            ) {
+                              throw new Error("Invalid stock data.");
+                            }
+
+                            transaction.set(productRef, {
                               Product_Code: productCode,
                               Product_Name: item.Product_Name || "",
-                              Current_Stock: Number(item.Current_Stock || 0),
-                              Reserved_Stock: Number(item.Reserved_Stock || 0),
-                              Available_Stock: Number(item.Available_Stock || 0),
-                              Reorder_Level: Number(item.Reorder_Level || 0),
-                            },
-                            { merge: true }
-                          );
+                              Current_Stock: currentStock,
+                              Reserved_Stock: 0,
+                              Available_Stock: currentStock,
+                              Reorder_Level: reorderLevel,
+                              Safety_Stock: safetyStock,
+                              Is_Deleted: false,
+                              Last_Updated: new Date().toISOString(),
+                                });
+
+                                return true;
+                              });
+
+                              if (added) {
+                                addedCount++;
+                              } else {
+                                skippedCount++;
+                              }
                         }
 
-                        alert("Stock imported successfully.");
+                        alert(
+                          `Stock import completed.\n` +
+                          `New products added: ${addedCount}\n` +
+                          `Existing or deleted products skipped: ${skippedCount}`
+                        );
                       } catch (error) {
                         console.error("Stock import error:", error);
                         alert("Failed to import stock.");
@@ -3570,12 +4087,11 @@ const handleSendForRecheck = async () => {
                   className="operator-import-btn"
                 >
                   Import Stock Excel
-                </label>
+                  </label>
+
+                  </div>
 
               </div>
-
-            </div>
-
 
             <div className="operator-inventory-filters">
 
@@ -3613,12 +4129,12 @@ const handleSendForRecheck = async () => {
                 <option value="Out of Stock">
                   Out of Stock
                 </option>
-              </select>
+                </select>
 
-            </div>
+                </div>
 
-
-            <table>
+                <div className="operator-panel operator-inventory-panel">
+                 <table>
 
                 <thead>
 
@@ -3638,7 +4154,12 @@ const handleSendForRecheck = async () => {
 
 
                 <tbody>
-                  {filteredInventory.map((item) => {
+                  {filteredInventory
+                    .slice(
+                      (currentInventoryPage - 1) * inventoryRowsPerPage,
+                      currentInventoryPage * inventoryRowsPerPage
+                    )
+                    .map((item) => {
                     const current = Number(item.Current_Stock || 0);
                     const reserved = Number(item.Reserved_Stock || 0);
                     const available = Number(item.Available_Stock || 0);
@@ -3704,34 +4225,84 @@ const handleSendForRecheck = async () => {
                         </td>
 
                       </tr>
-                    );
-                  })}
-                </tbody>
+                        );
+                        })}
+                        </tbody>
+                        </table>
 
-            </table>
+                <div className="operator-alert-pagination">
 
-            </div>
-        </>
-        )}
+                  <span className="operator-alert-showing">
+                    Showing {filteredInventory.length === 0
+                      ? 0
+                      : (currentInventoryPage - 1) * inventoryRowsPerPage + 1}
+                    {" - "}
+                    {Math.min(
+                      currentInventoryPage * inventoryRowsPerPage,
+                      filteredInventory.length
+                    )} of {filteredInventory.length} products
+                  </span>
 
-        {/* =========================
-            DELIVERY STATUS
-        ========================== */}
+                  <div className="operator-alert-page-controls">
+
+                    <button
+                      disabled={currentInventoryPage === 1}
+                      onClick={() =>
+                        setInventoryPage(currentInventoryPage - 1)
+                      }
+                    >
+                      &lt;
+                    </button>
+
+                    <span>
+                      {currentInventoryPage} / {totalInventoryPages}
+                    </span>
+
+                    <button
+                      disabled={currentInventoryPage === totalInventoryPages}
+                      onClick={() =>
+                        setInventoryPage(currentInventoryPage + 1)
+                      }
+                    >
+                      &gt;
+                    </button>
+
+                 </div>
+
+                </div>
+
+                </div>
+                </>
+                )}
+
+                {/* =========================
+                    DELIVERY STATUS
+                ========================== */}
 
         {activePage === "delivery" && (
-        <>
+          <>
+
+            {fromDashboard && (
+              <button
+                className="operator-back-dashboard-btn"
+                onClick={() => {
+                  setFromDashboard(false);
+                  setOpenAlert(null);
+                  setActivePage("dashboard");
+                }}
+              >
+                ←
+              </button>
+            )}
+
             <div className="operator-topbar">
 
             <div>
                 <h1>Delivery Status</h1>
-
-                <p>
-                Monitor delivery progress for completed and approved orders
-                </p>
             </div>
 
-
             <div className="operator-profile">
+              {renderReportButton()}
 
                 <div className="operator-profile-circle">
                 O
@@ -3746,147 +4317,92 @@ const handleSendForRecheck = async () => {
 
             </div>
 
-
             {/* SUMMARY */}
 
-            <div className="operator-summary-grid">
+            <div className="operator-summary-grid operator-processing-summary operator-delivery-summary">
 
-            <div className="operator-card">
-                <p>Ready for Delivery</p>
-                <h2>8</h2>
-
-                <span className="operator-pink">
-                Awaiting dispatch
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Out for Delivery</p>
-                <h2>14</h2>
-
-                <span className="operator-blue">
-                In transit
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Delivered Today</p>
-                <h2>21</h2>
-
-                <span className="operator-green">
-                Successfully delivered
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Delayed</p>
-                <h2>3</h2>
-
-                <span className="operator-red">
-                Requires attention
-                </span>
-            </div>
-
-            </div>
-
-
-            {/* DELIVERY OVERVIEW */}
-
-            <div className="operator-dashboard-grid">
-
-            <div className="operator-panel">
-
-                <h3>Delivery Progress</h3>
-
-                <div className="operator-delivery-list">
-
-                <div className="operator-delivery-item">
-
-                    <div>
-                    <strong>ORD1065</strong>
-                    <p>Aina - Ready for dispatch</p>
-                    </div>
-
-                    <span className="operator-status operator-pink-status">
-                    Ready
-                    </span>
-
-                </div>
-
-
-                <div className="operator-delivery-item">
-
-                    <div>
-                    <strong>ORD1063</strong>
-                    <p>Farah - Delivery in progress</p>
-                    </div>
-
-                    <span className="operator-status operator-blue-status">
-                    Out for Delivery
-                    </span>
-
-                </div>
-
-
-                <div className="operator-delivery-item">
-
-                    <div>
-                    <strong>ORD1057</strong>
-                    <p>Hana - Delivered successfully</p>
-                    </div>
-
-                    <span className="operator-status operator-green-status">
-                    Delivered
-                    </span>
-
-                </div>
-
-                </div>
-
-            </div>
-
-
-            <div className="operator-panel">
-
-                <h3>Delivery Alerts</h3>
-
-                <div className="operator-alert operator-danger-alert">
-                <strong>Delivery Delay</strong>
-
-                <p>
-                    ORD1059 has exceeded the expected delivery time.
-                </p>
-                </div>
-
-
-                <div className="operator-alert operator-warning-alert">
-                <strong>Pending Dispatch</strong>
-
-                <p>
-                    8 approved orders are waiting to be dispatched.
-                </p>
-                </div>
-
-
-                <div className="operator-alert operator-success-alert">
-                <strong>Delivery Completed</strong>
-
-                <p>
-                    21 orders were successfully delivered today.
-                </p>
-                </div>
-
-            </div>
+              {[
+                {
+                  label: "Total Orders",
+                  count: deliverySummaryOrders.length,
+                  status: "All",
+                  subtitle: "All deliveries",
+                  color: "operator-pink"
+                },
+                {
+                  label: "Ready for Delivery",
+                  count: deliverySummaryOrders.filter(
+                    (order) =>
+                      order.Delivery_Status === "Ready" ||
+                      order.Delivery_Status === "Pending Delivery" ||
+                      !order.Delivery_Status
+                  ).length,
+                  status: "Ready",
+                  subtitle: "Awaiting dispatch",
+                  color: "operator-pink"
+                },
+                {
+                  label: "Out for Delivery",
+                  count: deliverySummaryOrders.filter(
+                    (order) => order.Delivery_Status === "Out for Delivery"
+                  ).length,
+                  status: "Out for Delivery",
+                  subtitle: "In transit",
+                  color: "operator-blue"
+                },
+                {
+                  label: "Delivered",
+                  count: deliverySummaryOrders.filter(
+                    (order) => order.Delivery_Status === "Delivered"
+                  ).length,
+                  status: "Delivered",
+                  subtitle: "Successfully delivered",
+                  color: "operator-green"
+                },
+                {
+                  label: "Delivery Issues",
+                  count: deliverySummaryOrders.filter(
+                    (order) =>
+                      [
+                        "Delivery Delayed",
+                        "Not Received",
+                        "Returned",
+                        "Canceled"
+                      ].includes(order.Delivery_Status)
+                  ).length,
+                  status: "Issues",
+                  subtitle: "Requires attention",
+                  color: "operator-red"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.status}
+                  className={`operator-card ${
+                    deliveryStatusFilter === card.status
+                      ? "processing-card-active"
+                      : ""
+                  }`}
+                  onClick={() =>
+                    setDeliveryStatusFilter(
+                      deliveryStatusFilter === card.status
+                        ? "All"
+                        : card.status
+                    )
+                  }
+                >
+                  <p>{card.label}</p>
+                  <h2>{card.count}</h2>
+                  <span className={card.color}>
+                    {card.subtitle}
+                  </span>
+                </button>
+              ))}
 
             </div>
 
 
             {/* DELIVERY TABLE */}
-
-           <div className="operator-panel">
 
             <div className="operator-section-header">
 
@@ -3894,10 +4410,6 @@ const handleSendForRecheck = async () => {
                 <h3>
                   {showDeliveryHistory ? "Delivery History" : "Delivery Orders"}
                 </h3>
-
-                <p className="operator-section-subtitle">
-                  Track delivery progress and update shipment status
-                </p>
               </div>
 
               {/* BUTTON HISTORY - LETAK SINI */}
@@ -3929,6 +4441,7 @@ const handleSendForRecheck = async () => {
                 onChange={(e) => setDeliveryStatusFilter(e.target.value)}
               >
                 <option value="All">All Delivery Status</option>
+                <option value="Issues">Delivery Issues</option>
                 <option value="Ready">Ready</option>
                 <option value="Out for Delivery">Out for Delivery</option>
                 <option value="Delivered">Delivered</option>
@@ -3939,9 +4452,8 @@ const handleSendForRecheck = async () => {
               </select>
             </div>
 
-
-
-            <table>
+            <div className="operator-panel operator-delivery-panel">
+              <table>
 
                 <thead>
 
@@ -3973,8 +4485,12 @@ const handleSendForRecheck = async () => {
                       );
 
                       return dateA - dateB;
-                    })
-                    .map((order) => {
+                      })
+                      .slice(
+                        (currentDeliveryPage - 1) * deliveryRowsPerPage,
+                        currentDeliveryPage * deliveryRowsPerPage
+                      )
+                      .map((order) => {
 
                       const totalQty =
                         order.items?.reduce(
@@ -4171,8 +4687,64 @@ const handleSendForRecheck = async () => {
 
             </table>
 
+            <div className="operator-alert-pagination">
+
+            <span className="operator-alert-showing">
+              Showing {displayedDeliveryOrders.length === 0
+                ? 0
+                : (currentDeliveryPage - 1) * deliveryRowsPerPage + 1}
+              {" - "}
+              {Math.min(
+                currentDeliveryPage * deliveryRowsPerPage,
+                displayedDeliveryOrders.length
+              )} of {displayedDeliveryOrders.length} orders
+            </span>
+
+            <div className="operator-alert-page-controls">
+
+              <button
+                disabled={currentDeliveryPage === 1}
+                onClick={() =>
+                  setDeliveryPage(currentDeliveryPage - 1)
+                }
+              >
+                &lt;
+              </button>
+
+              <span>
+                {currentDeliveryPage} / {totalDeliveryPages}
+              </span>
+
+              <button
+                disabled={currentDeliveryPage === totalDeliveryPages}
+                onClick={() =>
+                  setDeliveryPage(currentDeliveryPage + 1)
+                }
+              >
+                &gt;
+              </button>
+
             </div>
+
+          </div>
+
+            </div>
+
+            {fromDashboard && (
+              <button
+                className="operator-back-dashboard-btn"
+                aria-label="Back to Dashboard"
+                onClick={() => {
+                  setFromDashboard(false);
+                  setOpenAlert(null);
+                  setActivePage("dashboard");
+                }}
+              >
+                ←
+              </button>
+            )}
         </>
+
         )}
 
   
@@ -4194,6 +4766,7 @@ const handleSendForRecheck = async () => {
 
 
             <div className="operator-profile">
+  {renderReportButton()}
 
                 <div className="operator-profile-circle">
                 O
@@ -4207,53 +4780,6 @@ const handleSendForRecheck = async () => {
             </div>
 
             </div>
-
-
-            {/* SUMMARY */}
-
-            <div className="operator-summary-grid">
-
-            <div className="operator-card">
-                <p>Orders Processed Today</p>
-                <h2>34</h2>
-
-                <span className="operator-green">
-                Daily activity
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Sent to QC</p>
-                <h2>21</h2>
-
-                <span className="operator-blue">
-                Quality inspection
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Stock Issues</p>
-                <h2>5</h2>
-
-                <span className="operator-yellow">
-                Inventory attention
-                </span>
-            </div>
-
-
-            <div className="operator-card">
-                <p>Resolved Alerts</p>
-                <h2>9</h2>
-
-                <span className="operator-pink">
-                Completed actions
-                </span>
-            </div>
-
-            </div>
-
 
             {/* REPORT TYPES */}
 

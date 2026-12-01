@@ -19,6 +19,15 @@ function App() {
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
   const [role, setRole] = useState("");
+  const [selectedRole, setSelectedRole] = useState("admin");
+  const [showPassword, setShowPassword] = useState(false);
+
+  const selectLoginRole = (newRole) => {
+    setSelectedRole(newRole);
+    setUserId(newRole + "001");
+    setPassword("");
+    setMessage("");
+  };
 
   // LOGIN
   const handleLogin = async () => {
@@ -51,10 +60,15 @@ function App() {
   const handleLogout = async () => {
     try {
       await signOut(auth);
+
+      setSelectedRole(role);
+      setUserId(role + "001");
+
       setRole("");
       setMessage("");
-      setUserId("");
       setPassword("");
+      setShowPassword(false);
+
     } catch (error) {
       console.error("Logout error:", error);
       setMessage("Logout failed. Please try again.");
@@ -82,58 +96,93 @@ function App() {
   }
 
   // LOGIN PAGE
-  return (
-    <div className="login-page">
-      <div className="login-card">
+return (
+  <div className="login-page">
+    <div className="login-card">
 
-        <div className="login-left">
-          <h1>
-            AI Predictive Monitoring
-          </h1>
+      <div className="login-left">
 
-          <h2>
-            for Order Management
-          </h2>
+        <div className="login-decoration"></div>
 
-          <p>
-            Monitor orders, manage inventory,
-            predict future demand, and detect
-            operational risks using Artificial
-            Intelligence.
-          </p>
+        <div className="login-identity">
+
+          <div className="login-logo">
+            <svg
+              width="32"
+              height="32"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinejoin="round"
+            >
+              <path d="M12 2 21 7v10l-9 5-9-5V7l9-5Z" />
+              <path d="m3 7 9 5 9-5M12 12v10" />
+            </svg>
+          </div>
+
+          <h1>KasyTrack <span>360</span></h1>
+
+          <div className="login-brand-line"></div>
+
+        </div>
+      </div>
+
+      <div className="login-right">
+
+        <h2>System Access</h2>
+
+        <div className="login-role-tabs">
+          {[
+            { id: "admin", label: "Admin" },
+            { id: "operator", label: "Operator" },
+            { id: "qc", label: "QC" }
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={
+                selectedRole === item.id
+                  ? "login-role-tab active"
+                  : "login-role-tab"
+              }
+              onClick={() => selectLoginRole(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
 
-        <div className="login-right">
-          <h2>
-            Welcome Back
-          </h2>
+        <form onSubmit={handleSubmit}>
 
-          <p className="subtitle">
-            Please login to access the system
-          </p>
+          <label htmlFor="username">User ID</label>
 
-          <form onSubmit={handleSubmit}>
-            <label htmlFor="username">
-              User ID
-            </label>
+          <input
+            id="username"
+            type="text"
+            name="username"
+            autoComplete="username"
+            placeholder="Enter your User ID"
+            value={userId}
+            onChange={(e) => {
+              const value = e.target.value;
+              setUserId(value);
 
-            <input
-              id="username"
-              type="text"
-              name="username"
-              autoComplete="username"
-              placeholder="Enter your User ID"
-              value={userId}
-              onChange={(e) => setUserId(e.target.value)}
-            />
+              if (roleEmails[value.trim()]) {
+                setSelectedRole(
+                  value.trim().replace("001", "")
+                );
+              }
+            }}
+          />
 
-            <label htmlFor="password">
-              Password
-            </label>
+          <label htmlFor="password">Password</label>
+
+          <div className="login-password-wrapper">
 
             <input
               id="password"
-              type="password"
+              type={showPassword ? "text" : "password"}
               name="password"
               autoComplete="current-password"
               placeholder="Enter your password"
@@ -141,26 +190,50 @@ function App() {
               onChange={(e) => setPassword(e.target.value)}
             />
 
-            <button type="submit">
-              Login
+            <button
+              type="button"
+              className="login-password-toggle"
+              onClick={() => setShowPassword(!showPassword)}
+              aria-label={
+                showPassword ? "Hide password" : "Show password"
+              }
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              >
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+                {showPassword && (
+                  <path d="m3 3 18 18" />
+                )}
+              </svg>
             </button>
-          </form>
 
-          {message && (
-            <p className="login-message">
-              {message}
-            </p>
-          )}
+          </div>
 
-          <p className="footer">
-            AI Predictive Monitoring for
-            Order Management
-          </p>
-        </div>
+          <button type="submit" className="login-submit">
+            Login <span>→</span>
+          </button>
+
+        </form>
+
+        {message && (
+          <p className="login-message">{message}</p>
+        )}
+
+        <p className="footer">
+          Authorized Personnel Only
+        </p>
 
       </div>
     </div>
-  );
+  </div>
+);
 }
 
 export default App;

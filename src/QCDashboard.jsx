@@ -11,9 +11,18 @@ import {
   addDoc,
   setDoc,
 } from "firebase/firestore";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 
 function QCDashboard({ onLogout }) {
   const [activePage, setActivePage] = useState("dashboard");
+  const [fromDashboard, setFromDashboard] = useState(false);
+  const [showReportMenu, setShowReportMenu] = useState(false);
+  useEffect(() => {
+    setShowReportMenu(false);
+  }, [activePage]);
+  const [pendingReportType, setPendingReportType] = useState("All");
+  const [resultReportType, setResultReportType] = useState("All");
   const [selectedInspection, setSelectedInspection] = useState(null);
   const [selectedProductIndex, setSelectedProductIndex] = useState(0);
   const [productChecklists, setProductChecklists] = useState({});
@@ -22,10 +31,20 @@ function QCDashboard({ onLogout }) {
   const [inspectionStatuses, setInspectionStatuses] = useState({});
   const [qcOrders, setQcOrders] = useState([]);
   const [pendingSearch, setPendingSearch] = useState("");
+  const [pendingPage, setPendingPage] = useState(1);
+  const pendingRowsPerPage = 5;
   const [resultSearch, setResultSearch] = useState("");
+  const [resultPage, setResultPage] = useState(1);
+  const resultRowsPerPage = 5;
   const [resultStatusFilter, setResultStatusFilter] = useState("All");
+    useEffect(() => {
+    setResultPage(1);
+  }, [resultSearch, resultStatusFilter]);
   const [pendingStatusFilter, setPendingStatusFilter] = useState("All");
   const [showPriorityOnly, setShowPriorityOnly] = useState(false);
+    useEffect(() => {
+    setPendingPage(1);
+  }, [pendingSearch, pendingStatusFilter, showPriorityOnly]);
   const [inspectionChecklist, setInspectionChecklist] = useState({
     correctProduct: false,
     correctQuantity: false,
@@ -37,11 +56,51 @@ function QCDashboard({ onLogout }) {
 const [recheckNote, setRecheckNote] = useState("");
 const [showRejectReason, setShowRejectReason] = useState(false);
 const [inspectionResults, setInspectionResults] = useState([]);
+const [selectedResult, setSelectedResult] = useState(null);
 const [qualityHistory, setQualityHistory] = useState([]);
 const [showRecurringDetails, setShowRecurringDetails] = useState(false);
+const [activeHistoryCard, setActiveHistoryCard] = useState("overview");
+const [showProductRankings, setShowProductRankings] = useState(false);
+const [productRankingLimit, setProductRankingLimit] = useState(5);
+const [productRankingPage, setProductRankingPage] = useState(1);
+const productRankingRowsPerPage = 5;
+
+useEffect(() => {
+    setProductRankingPage(1);
+  }, [productRankingLimit, showProductRankings]);
+const productRankingRef = useRef(null);
+const problematicProductRef = useRef(null);
+
+useEffect(() => {
+  if (showProductRankings) {
+    productRankingRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start"
+    });
+  }
+}, [showProductRankings]);
+
+const closeProductRankings = () => {
+  setShowProductRankings(false);
+
+  problematicProductRef.current?.scrollIntoView({
+    behavior: "smooth",
+    block: "start"
+  });
+};
 const [historySearch, setHistorySearch] = useState("");
 const [historyResultFilter, setHistoryResultFilter] = useState("All");
 const [historyIssueFilter, setHistoryIssueFilter] = useState("All");
+const [historyPage, setHistoryPage] = useState(1);
+const historyRowsPerPage = 5;
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [
+    historySearch,
+    historyResultFilter,
+    historyIssueFilter,
+    activeHistoryCard
+  ]);
 const emptyProductChecklist = () => ({
   correctProduct: false,
   correctQuantity: false,
@@ -220,6 +279,10 @@ useEffect(() => {
 
           result: record.QC_Result || "-",
           inspectedAt: record.QC_Inspected_At || "-",
+          inspector: record.Inspector || "-",
+          items: record.items || [],
+          productInspections: record.QC_Product_Inspections || [],
+          rejectedProducts: record.QC_Rejected_Products || [],
 
           remarks:
             record.QC_Reject_Note ||
@@ -324,7 +387,8 @@ const totalInspections = qualityHistory.length;
 const totalPassed = qualityHistory.filter(
   (record) =>
     record.result === "Passed" ||
-    record.result === "Passed (After Recheck)"
+    record.result === "Passed (After Recheck)" ||
+    record.result === "Passed (After Reject)"
 ).length;
 
 const totalIssues = qualityHistory.filter(
@@ -332,6 +396,21 @@ const totalIssues = qualityHistory.filter(
     record.result === "Rejected" ||
     record.result === "Recheck"
 ).length;
+
+const historyPassRate =
+  totalInspections > 0
+    ? (totalPassed / totalInspections) * 100
+    : 0;
+
+const historyIssueRate =
+  totalInspections > 0
+    ? (totalIssues / totalInspections) * 100
+    : 0;
+
+const historyOtherRate = Math.max(
+  0,
+  100 - historyPassRate - historyIssueRate
+);
 
 
 const recurringIssueData = {};
@@ -476,6 +555,56 @@ const productIssueCounts = qualityHistory.reduce((acc, record) => {
   return acc;
 }, {});
 
+const problematicProductRankings = Object.entries(productIssueCounts)
+  .map(([productName, data]) => {
+
+    const rejectedOrders = new Set(
+      qualityHistory
+        .filter(record =>
+          record.result === "Rejected" &&
+          (record.rejectedProducts || []).some(
+            product => product.Product_Name === productName
+          )
+        )
+        .map(record => record.orderId)
+    ).size;
+
+    return {
+      productName,
+      rejectedCount: rejectedOrders,
+      mainIssue:
+        Object.entries(data.issues)
+          .sort((a, b) => b[1] - a[1])[0]?.[0] || "-"
+    };
+  })
+  .sort((a, b) =>
+    b.rejectedCount - a.rejectedCount ||
+    a.productName.localeCompare(b.productName)
+  );
+
+  const limitedProductRankings = problematicProductRankings
+  .slice(0, productRankingLimit);
+
+const totalRankingPages = Math.max(
+  1,
+  Math.ceil(
+    limitedProductRankings.length / productRankingRowsPerPage
+  )
+);
+
+const currentRankingPage = Math.min(
+  productRankingPage,
+  totalRankingPages
+);
+
+const rankingStartIndex =
+  (currentRankingPage - 1) * productRankingRowsPerPage;
+
+const paginatedProductRankings = limitedProductRankings.slice(
+  rankingStartIndex,
+  rankingStartIndex + productRankingRowsPerPage
+);
+
 const highestIssueCount = Math.max(
   0,
   ...Object.values(productIssueCounts).map((product) => product.count)
@@ -523,7 +652,11 @@ const mostProblematicRecheckPassedCount = qualityHistory.filter(
     )
 ).length;
 
-
+const maxProblematicCount = Math.max(
+  mostProblematicRejectedCount,
+  mostProblematicRecheckPassedCount,
+  1
+);
 
 const commonIssueCounts = qualityHistory.reduce((acc, record) => {
   if (record.result !== "Rejected") return acc;
@@ -659,9 +792,25 @@ const getQualityIssueDisplay = (record) => {
 
 
 const filteredQualityHistory = qualityHistory.filter((record) => {
-  if (!["Passed", "Rejected", "Passed (After Recheck)"].includes(record.result)) {
-  return false;
-}
+
+  if (
+    activeHistoryCard === "Issues" &&
+    !["Rejected", "Recheck"].includes(record.result)
+  ) {
+    return false;
+  }
+
+  if (
+    activeHistoryCard === "Passed" &&
+    ![
+      "Passed",
+      "Passed (After Recheck)",
+      "Passed (After Reject)"
+    ].includes(record.result)
+  ) {
+    return false;
+  }
+
   const issueReasons = new Set();
 
   (record.productInspections || [])
@@ -709,7 +858,14 @@ const filteredQualityHistory = qualityHistory.filter((record) => {
 
   const matchesResult =
     historyResultFilter === "All" ||
-    record.result === historyResultFilter;
+    record.result === historyResultFilter ||
+    (
+      historyResultFilter === "Passed" &&
+      [
+        "Passed (After Recheck)",
+        "Passed (After Reject)"
+      ].includes(record.result)
+    );
 
   const matchesIssue =
     historyIssueFilter === "All" ||
@@ -723,8 +879,29 @@ const filteredQualityHistory = qualityHistory.filter((record) => {
   return matchesSearch && matchesResult && matchesIssue;
 });
 
+const totalHistoryPages = Math.max(
+  1,
+  Math.ceil(filteredQualityHistory.length / historyRowsPerPage)
+);
 
+const currentHistoryPage = Math.min(
+  historyPage,
+  totalHistoryPages
+);
 
+const historyStartIndex =
+  (currentHistoryPage - 1) * historyRowsPerPage;
+
+const paginatedQualityHistory = [...filteredQualityHistory]
+  .sort(
+    (a, b) =>
+      new Date(b.date || 0) -
+      new Date(a.date || 0)
+  )
+  .slice(
+    historyStartIndex,
+    historyStartIndex + historyRowsPerPage
+  );
 
 const waitingInspectionCount = qcOrders.filter(
   (order) => order.QC_Status === "Pending"
@@ -797,6 +974,30 @@ const matchesPriority =
 return matchesSearch && matchesStatus && matchesPriority;
 });
 
+const totalPendingPages = Math.max(
+  1,
+  Math.ceil(filteredQCOrders.length / pendingRowsPerPage)
+);
+
+const currentPendingPage = Math.min(
+  pendingPage,
+  totalPendingPages
+);
+
+const pendingStartIndex =
+  (currentPendingPage - 1) * pendingRowsPerPage;
+
+const paginatedQCOrders = [...filteredQCOrders]
+  .sort(
+    (a, b) =>
+      new Date(a.Sent_To_QC_At || 0) -
+      new Date(b.Sent_To_QC_At || 0)
+  )
+  .slice(
+    pendingStartIndex,
+    pendingStartIndex + pendingRowsPerPage
+  );
+
 useEffect(() => {
   if (selectedInspection && inspectionFormRef.current) {
     inspectionFormRef.current.scrollIntoView({
@@ -811,7 +1012,8 @@ const totalInspectionResults = inspectionResults.length;
 const passedInspectionResults = inspectionResults.filter(
   (result) =>
     result.result === "Passed" ||
-    result.result === "Passed (After Recheck)"
+    result.result === "Passed (After Recheck)" ||
+    result.result === "Passed (After Reject)"
 ).length;
 
 const rejectedInspectionResults = inspectionResults.filter(
@@ -821,6 +1023,45 @@ const rejectedInspectionResults = inspectionResults.filter(
 const recheckInspectionResults = inspectionResults.filter(
   (result) => result.result === "Recheck"
 ).length;
+
+const completedInspectionCount =
+  passedInspectionResults + rejectedInspectionResults;
+
+const inspectionPassRate =
+  completedInspectionCount > 0
+    ? Math.round(
+        (passedInspectionResults / completedInspectionCount) * 100
+      )
+    : 0;
+
+const inspectionStatusData = [
+  { name: "Waiting", count: waitingInspectionCount, color: "#CDA8B9" },
+  { name: "Inspecting", count: inspectingCount, color: "#A47C92" },
+  { name: "Passed", count: passedInspectionResults, color: "#75465D" },
+  { name: "Rejected", count: rejectedInspectionResults, color: "#C96B7D" },
+  { name: "Recheck", count: recheckRequiredCount, color: "#D9A64D" }
+];
+
+const maxInspectionCount = Math.max(
+  1,
+  ...inspectionStatusData.map((item) => item.count)
+);
+
+const qualityIssueChartData = [
+  "Wrong Product",
+  "Quantity Mismatch",
+  "Product Damaged",
+  "Damaged Packaging",
+  "Expiry Issue"
+].map((name) => ({
+  name,
+  count: commonIssueCounts[name] || 0
+}));
+
+const maxQualityIssueCount = Math.max(
+  1,
+  ...qualityIssueChartData.map((item) => item.count)
+);
 
 const filteredInspectionResults = inspectionResults.filter((result) => {
   const searchText = resultSearch.trim().toLowerCase();
@@ -832,10 +1073,309 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
   const matchesStatus =
     resultStatusFilter === "All" ||
-    result.result === resultStatusFilter;
+    result.result === resultStatusFilter ||
+    (
+      resultStatusFilter === "Passed" &&
+      [
+        "Passed (After Recheck)",
+        "Passed (After Reject)"
+      ].includes(result.result)
+    );
 
   return matchesSearch && matchesStatus;
 });
+
+const totalResultPages = Math.max(
+  1,
+  Math.ceil(filteredInspectionResults.length / resultRowsPerPage)
+);
+
+const currentResultPage = Math.min(
+  resultPage,
+  totalResultPages
+);
+
+const resultStartIndex =
+  (currentResultPage - 1) * resultRowsPerPage;
+
+const paginatedInspectionResults = [...filteredInspectionResults]
+  .sort(
+    (a, b) =>
+      new Date(b.inspectedAt || 0) -
+      new Date(a.inspectedAt || 0)
+  )
+  .slice(
+    resultStartIndex,
+    resultStartIndex + resultRowsPerPage
+  );
+
+const generateReport = (action) => {
+  const pdf = new jsPDF("landscape", "mm", "a4");
+
+  const reports = {
+    dashboard: {
+      title: "QC Dashboard",
+      head: ["Category", "Total"],
+      rows: [
+        ["Pending Inspection", waitingInspectionCount],
+        ["Inspecting", inspectingCount],
+        ["Passed", passedInspectionResults],
+        ["Rejected", rejectedInspectionResults],
+        ["Recheck Required", recheckRequiredCount],
+        ["Pass Rate", `${inspectionPassRate}%`],
+        ...qualityIssueChartData.map((item) => [
+          item.name,
+          item.count
+        ])
+      ]
+    },
+
+    pending: {
+      title: {
+        All: "All Pending Inspection Orders",
+        Pending: "Waiting Inspection",
+        Inspecting: "Inspecting",
+        Recheck: "Recheck Required",
+        Priority: "Priority Inspection"
+      }[pendingReportType],
+
+      head: [
+        "Order ID",
+        "Customer",
+        "Product",
+        "Quantity",
+        "QC Status"
+      ],
+
+      rows: qcOrders
+        .filter((order) => {
+          if (pendingReportType === "All") {
+            return true;
+          }
+
+          if (pendingReportType === "Priority") {
+            return priorityOrders.some(
+              (item) => item.Order_ID === order.Order_ID
+            );
+          }
+
+          return order.QC_Status === pendingReportType;
+        })
+        .map((order) => [
+          order.Order_ID,
+          order.Customer_Name || order.Customer || "-",
+          (order.items || [])
+            .map((item) => item.Product_Name)
+            .join(", "),
+          (order.items || []).reduce(
+            (total, item) => total + Number(item.Quantity || 0),
+            0
+          ),
+          order.QC_Status
+        ])
+    },
+
+    results: {
+      title: {
+        All: "All Inspection Results",
+        Passed: "Passed Inspection Results",
+        Rejected: "Rejected Inspection Results",
+        Recheck: "Recheck Inspection Results"
+      }[resultReportType],
+
+      head: [
+        "Order ID",
+        "Customer",
+        "Product",
+        "Qty",
+        "Result",
+        "Remarks"
+      ],
+
+      rows: inspectionResults
+        .filter((item) =>
+          resultReportType === "All" ||
+          item.result === resultReportType ||
+          (
+            resultReportType === "Passed" &&
+            [
+              "Passed (After Recheck)",
+              "Passed (After Reject)"
+            ].includes(item.result)
+          )
+        )
+        .map((item) => [
+          item.orderId,
+          item.customer,
+          item.product,
+          item.qty,
+          item.result,
+          item.remarks
+        ])
+    },
+
+    qualityHistory: {
+      title: "Quality History",
+      head: ["Date", "Order ID", "Product", "Result", "Quality Issue"],
+      rows: qualityHistory.map((item) => [
+        item.date,
+        item.orderId,
+        item.product,
+        item.result,
+        getQualityIssueDisplay(item)
+      ])
+    }
+  };
+
+  const report = reports[activePage] || reports.dashboard;
+
+  pdf.setFillColor(72, 35, 53);
+  pdf.rect(0, 0, 297, 32, "F");
+
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFontSize(22);
+  pdf.text("KasyTrack 360", 14, 13);
+
+  pdf.setFontSize(13);
+  pdf.text(report.title + " Report", 14, 24);
+
+  pdf.setTextColor(57, 33, 46);
+  pdf.setFontSize(10);
+
+  pdf.text(
+    "Generated: " + new Date().toLocaleString("en-GB"),
+    14,
+    42
+  );
+
+  autoTable(pdf, {
+    rowPageBreak: "avoid",
+    startY: 49,
+    head: [report.head],
+    body: report.rows,
+    theme: "grid",
+    headStyles: {
+      fillColor: [117, 70, 93],
+      textColor: [255, 255, 255]
+    },
+    alternateRowStyles: {
+      fillColor: [248, 244, 246]
+    },
+    styles: {
+      fontSize: 10,
+      cellPadding: 4
+    }
+  });
+
+  const filename =
+    `KasyTrack 360_QC_${report.title.replaceAll(" ", "_")}_${new Date().toLocaleDateString("en-CA")}.pdf`;
+
+  if (action === "download") {
+    pdf.save(filename);
+  } else {
+    window.open(pdf.output("bloburl"), "_blank");
+  }
+
+  setShowReportMenu(false);
+};
+
+const renderReportButton = () => (
+  <div className="qc-report-wrapper">
+
+    <button
+      className="qc-header-report-btn"
+      onClick={() => setShowReportMenu(!showReportMenu)}
+    >
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      >
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M8 13h8M8 17h8" />
+      </svg>
+
+      Report <span>▾</span>
+    </button>
+
+    {showReportMenu && (
+      <div className="qc-report-menu">
+
+        {activePage === "pending" && (
+          <div className="qc-report-options">
+
+            <strong>Select Report Type</strong>
+
+            {[
+              { value: "All", label: "All Orders" },
+              { value: "Pending", label: "Waiting Inspection" },
+              { value: "Inspecting", label: "Inspecting" },
+              { value: "Recheck", label: "Recheck Required" },
+              { value: "Priority", label: "Priority Inspection" }
+            ].map((option) => (
+              <label key={option.value}>
+                <input
+                  type="radio"
+                  name="pendingReportType"
+                  value={option.value}
+                  checked={pendingReportType === option.value}
+                  onChange={() =>
+                    setPendingReportType(option.value)
+                  }
+                />
+
+                <span>{option.label}</span>
+              </label>
+            ))}
+
+          </div>
+        )}
+
+        {activePage === "results" && (
+          <div className="qc-report-options">
+
+            <strong>Select Report Type</strong>
+
+            {[
+              { value: "All", label: "All Results" },
+              { value: "Passed", label: "Passed" },
+              { value: "Rejected", label: "Rejected" },
+              { value: "Recheck", label: "Recheck" }
+            ].map((option) => (
+              <label key={option.value}>
+                <input
+                  type="radio"
+                  name="resultReportType"
+                  value={option.value}
+                  checked={resultReportType === option.value}
+                  onChange={() =>
+                    setResultReportType(option.value)
+                  }
+                />
+
+                <span>{option.label}</span>
+              </label>
+            ))}
+
+          </div>
+        )}
+
+        <button onClick={() => generateReport("view")}>
+          View
+        </button>
+
+        <button onClick={() => generateReport("download")}>
+          Download
+        </button>
+
+      </div>
+    )}
+
+  </div>
+);
 
   return (
 
@@ -848,7 +1388,7 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
       <aside className="qc-sidebar">
         <div>
-          <h2 className="qc-brand">OrderAI</h2>
+          <h2 className="qc-brand">KasyTrack 360</h2>
 
           <nav>
 
@@ -869,7 +1409,10 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                   ? "qc-active"
                   : ""
               }
-              onClick={handleOpenPendingInspection}
+              onClick={() => {
+                setFromDashboard(false);
+                handleOpenPendingInspection();
+              }}
             >
               <span>Pending Inspection</span>
 
@@ -886,7 +1429,10 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                     ? "qc-active"
                     : ""
                 }
-                onClick={() => setActivePage("results")}
+                onClick={() => {
+                  setFromDashboard(false);
+                  setActivePage("results");
+                }}
                 >
                 Inspection Results
                 </a>
@@ -897,17 +1443,13 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                     ? "qc-active"
                     : ""
                 }
-                onClick={() => setActivePage("qualityHistory")}
+                onClick={() => {
+                  setFromDashboard(false);
+                  setActivePage("qualityHistory");
+                }}
                 >
                 Quality History
                 </a>
-            <a
-                className={activePage === "reports" ? "qc-active" : ""}
-                onClick={() => setActivePage("reports")}
-                >
-                Reports
-                </a>
-
           </nav>
         </div>
 
@@ -924,8 +1466,17 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
           MAIN CONTENT
       ========================== */}
 
-      <main className="qc-main">
-
+      <main
+        className={`qc-main ${
+          activePage === "pending" && !selectedInspection
+            ? "qc-pending-mode"
+            : activePage === "results"
+            ? "qc-results-mode"
+            : activePage === "qualityHistory"
+            ? "qc-history-mode"
+            : ""
+        }`}
+      >
 
         {/* =========================
             DASHBOARD
@@ -933,17 +1484,63 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
         {activePage === "dashboard" && (
           <>
-            <div className="qc-topbar">
+            <div className="qc-topbar qc-dashboard-header">
 
-              <div>
+              <div className="qc-header-date">
+                <svg
+                  width="19"
+                  height="19"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <rect x="3" y="5" width="18" height="16" rx="2" />
+                  <path d="M16 3v4M8 3v4M3 10h18" />
+                </svg>
+
+                <div>
+                  <strong>
+                    {new Date().toLocaleDateString("en-GB", {
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric"
+                    })}
+                  </strong>
+
+                  <p>
+                    {new Date().toLocaleDateString("en-GB", {
+                      weekday: "long"
+                    })}
+                  </p>
+                </div>
+              </div>
+
+              <svg
+                className="qc-header-wave"
+                viewBox="0 0 1200 100"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0 65 Q300 -20 600 55 T1200 25 V100 H0 Z"
+                  fill="white"
+                  opacity="0.16"
+                />
+                <path
+                  d="M0 85 Q300 15 650 75 T1200 45 V100 H0 Z"
+                  fill="white"
+                  opacity="0.13"
+                />
+              </svg>
+
+              <div className="qc-dashboard-heading">
                 <h1>QC Dashboard</h1>
-                <p>
-                  Quality Control Inspection & Order Verification
-                </p>
+                <p>Welcome back, QC !</p>
               </div>
 
 
               <div className="qc-profile">
+                {renderReportButton()}
 
                 <div className="qc-profile-circle">
                   Q
@@ -961,212 +1558,224 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
             {/* SUMMARY */}
 
-            <div className="qc-summary-grid">
+            <div className="qc-summary-grid qc-dashboard-summary">
 
-              <div className="qc-card">
-                <p>Pending Inspection</p>
-                <h2>9</h2>
+              {[
+                {
+                  label: "Pending Inspection",
+                  count: waitingInspectionCount,
+                  icon: "◷",
+                  color: "#D9A64D",
+                  status: "Pending"
+                },
+                {
+                  label: "Inspecting",
+                  count: inspectingCount,
+                  icon: "⌕",
+                  color: "#91677C",
+                  status: "Inspecting"
+                },
+                {
+                  label: "Recheck Required",
+                  count: recheckRequiredCount,
+                  icon: "↻",
+                  color: "#D9A64D",
+                  status: "Recheck"
+                },
+                {
+                  label: "Priority Inspection",
+                  count: priorityInspectionCount,
+                  icon: "!",
+                  color: "#C96B7D",
+                  status: "Priority"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.label}
+                  className="qc-card qc-dashboard-card"
+                  onClick={() => {
+                    setFromDashboard(true);
+                    setPendingSearch("");
 
-                <span className="qc-yellow">
-                  Waiting for QC
-                </span>
+                    setShowPriorityOnly(card.status === "Priority");
+
+                    setPendingStatusFilter(
+                      card.status === "Priority" ? "All" : card.status
+                    );
+
+                    handleOpenPendingInspection();
+                  }}
+                >
+                  <div>
+                    <p>{card.label}</p>
+                    <h2>{card.count}</h2>
+                  </div>
+
+                  <div
+                    className="qc-dashboard-card-icon"
+                    style={{
+                      color: card.color,
+                      background: `${card.color}20`
+                    }}
+                  >
+                    {card.icon}
+                  </div>
+                </button>
+              ))}
+
+            </div>
+
+            {/* INSPECTION CHARTS */}
+
+            <div className="qc-dashboard-grid qc-visual-grid">
+
+              <div
+                className="qc-panel qc-performance-panel"
+                onClick={() => {
+                  setFromDashboard(true);
+                  setResultSearch("");
+                  setResultStatusFilter("All");
+                  setActivePage("results");
+                }}
+                title="View Inspection Results"
+              >
+
+                <h3>Inspection Performance</h3>
+
+                <div className="qc-performance-content">
+
+                  <div
+                    className="qc-performance-donut"
+                    style={{
+                      background: completedInspectionCount > 0
+                        ? `conic-gradient(
+                            #75465D 0% ${inspectionPassRate}%,
+                            #C96B7D ${inspectionPassRate}% 100%
+                          )`
+                        : "#F1E6EB"
+                    }}
+                  >
+                    <div className="qc-donut-center">
+                      <strong>{inspectionPassRate}%</strong>
+                      <span>Pass Rate</span>
+                    </div>
+                  </div>
+
+                  <div className="qc-performance-legend">
+
+                    <div>
+                      <span>
+                        <i style={{ background: "#75465D" }} />
+                        Passed
+                      </span>
+                      <strong>{passedInspectionResults}</strong>
+                    </div>
+
+                    <div>
+                      <span>
+                        <i style={{ background: "#C96B7D" }} />
+                        Rejected
+                      </span>
+                      <strong>{rejectedInspectionResults}</strong>
+                    </div>
+
+                    <div className="qc-performance-total">
+                      <span>Total Results</span>
+                      <strong>{completedInspectionCount}</strong>
+                    </div>
+
+                  </div>
+
+                </div>
+
               </div>
 
+              <div className="qc-panel qc-status-chart-panel">
 
-              <div className="qc-card">
-                <p>Passed Today</p>
-                <h2>21</h2>
+                <h3>Inspection Status</h3>
 
-                <span className="qc-green">
-                  Approved orders
-                </span>
-              </div>
+                <div className="qc-status-chart">
 
+                  {inspectionStatusData.map((item) => (
+                    <div className="qc-chart-row" key={item.name}>
 
-              <div className="qc-card">
-                <p>Rejected Today</p>
-                <h2>4</h2>
+                      <span>{item.name}</span>
 
-                <span className="qc-red">
-                  Quality issues found
-                </span>
-              </div>
+                      <div className="qc-chart-track">
+                        <div
+                          className="qc-chart-fill"
+                          style={{
+                            width: `${item.count / maxInspectionCount * 100}%`,
+                            background: item.color
+                          }}
+                          title={`${item.name}: ${item.count}`}
+                        />
+                      </div>
 
+                      <strong>{item.count}</strong>
 
-              <div className="qc-card">
-                <p>Recheck Required</p>
-                <h2>3</h2>
+                    </div>
+                  ))}
 
-                <span className="qc-yellow">
-                  Needs inspection again
-                </span>
+                </div>
+
               </div>
 
             </div>
 
-            {/* INSPECTION FLOW + ALERT */}
 
-            <div className="qc-dashboard-grid">
+            {/* QUALITY ISSUES CHART */}
 
-              <div className="qc-panel">
+            <div className="qc-panel qc-quality-chart-panel">
 
-                <h3>
-                  Inspection Status Flow
-                </h3>
+              <div className="qc-quality-chart-header">
+                <h3>Quality Issues</h3>
 
-                <div className="qc-flow">
-
-                  <div className="qc-flow-step">
-                    <span>9</span>
-                    <p>Waiting</p>
-                  </div>
-
-                  <div className="qc-flow-arrow">
-                    →
-                  </div>
-
-                  <div className="qc-flow-step">
-                    <span>4</span>
-                    <p>Inspecting</p>
-                  </div>
-
-                  <div className="qc-flow-arrow">
-                    →
-                  </div>
-
-                  <div className="qc-flow-step">
-                    <span>21</span>
-                    <p>Passed</p>
-                  </div>
-
-                  <div className="qc-flow-arrow">
-                    →
-                  </div>
-
-                  <div className="qc-flow-step">
-                    <span>4</span>
-                    <p>Rejected</p>
-                  </div>
-
-                </div>
-
+                <button
+                  className="qc-quality-details-btn"
+                  onClick={() => {
+                    setFromDashboard(true);
+                    setHistorySearch("");
+                    setHistoryResultFilter("All");
+                    setHistoryIssueFilter("All");
+                    setActivePage("qualityHistory");
+                  }}
+                >
+                  Details
+                </button>
               </div>
 
+              <div className="qc-quality-chart">
 
-              <div className="qc-panel">
+                {qualityIssueChartData.map((item) => (
+                  <div className="qc-quality-column" key={item.name}>
 
-                <h3>
-                  Quality Alerts
-                </h3>
+                    <div className="qc-quality-bar-area">
 
-                <div className="qc-alert qc-danger-alert">
-                  <strong>Packaging Issue</strong>
+                      <div
+                        className="qc-quality-bar"
+                        style={{
+                          height: `${item.count / maxQualityIssueCount * 100}%`,
+                          background:
+                            item.count > 0 &&
+                            item.count === maxQualityIssueCount
+                              ? "#75465D"
+                              : "#CDA8B9"
+                        }}
+                        title={`${item.name}: ${item.count}`}
+                      >
+                        <strong>{item.count}</strong>
+                      </div>
 
-                  <p>
-                    2 orders have damaged packaging.
-                  </p>
-                </div>
+                    </div>
 
+                    <span>{item.name}</span>
 
-                <div className="qc-alert qc-warning-alert">
-                  <strong>Recheck Required</strong>
-
-                  <p>
-                    3 corrected orders are waiting for reinspection.
-                  </p>
-                </div>
-
-
-                <div className="qc-alert qc-success-alert">
-                  <strong>Inspection Stable</strong>
-
-                  <p>
-                    Most inspected orders passed quality checks today.
-                  </p>
-                </div>
+                  </div>
+                ))}
 
               </div>
-
-            </div>
-
-
-            {/* PENDING INSPECTION PREVIEW */}
-
-            <div className="qc-panel">
-
-              <div className="qc-section-header">
-
-                <h3>
-                  Pending Inspection
-                </h3>
-
-              </div>
-
-
-              <table>
-                <thead>
-                  <tr>
-                    <th>Order ID</th>
-                    <th>Customer</th>
-                    <th>Product</th>
-                    <th>Qty</th>
-                    <th>Operator</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {[...qcOrders]
-                    .sort(
-                      (a, b) =>
-                        new Date(a.Sent_To_QC_At || 0) -
-                        new Date(b.Sent_To_QC_At || 0)
-                    )
-                    .map((order) => (
-                      <tr key={order.Order_ID}>
-                        <td>{order.Order_ID}</td>
-
-                        <td>{order.Customer_Name || order.Customer || "-"}</td>
-
-                        <td>
-                          {(order.items || []).map((item, index) => (
-                            <div key={index} style={{ marginBottom: "8px" }}>
-                              {item.Product_Name || "-"}
-                            </div>
-                          ))}
-                        </td>
-
-                        <td>
-                          {(order.items || []).map((item, index) => (
-                            <div key={index} style={{ marginBottom: "8px" }}>
-                              {item.Quantity || 0}
-                            </div>
-                          ))}
-                        </td>
-
-                        <td>Operator 01</td>
-
-                        <td>
-                          <span className="qc-status qc-yellow-status">
-                            {order.QC_Status === "Pending"
-                              ? "Waiting QC"
-                              : order.QC_Status === "Recheck"
-                              ? "Recheck Required"
-                              : order.QC_Status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-
-                  {qcOrders.length === 0 && (
-                    <tr>
-                      <td colSpan="6" style={{ textAlign: "center" }}>
-                        No pending inspections.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
 
             </div>
 
@@ -1180,18 +1789,38 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
         {activePage === "pending" && (
           <>
+
+          {fromDashboard && (
+            <button
+              className="qc-back-dashboard-btn"
+              onClick={() => {
+                setFromDashboard(false);
+                setActivePage("dashboard");
+              }}
+            >
+              <svg
+                width="36"
+                height="30"
+                viewBox="0 0 36 30"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="4.5"
+                strokeLinecap="butt"
+                strokeLinejoin="miter"
+              >
+                <path d="M34 15H4M4 15L11 8M4 15L11 22" />
+              </svg>
+            </button>
+          )}
             <div className="qc-topbar">
 
               <div>
                 <h1>Pending Inspection</h1>
-
-                <p>
-                  Inspect prepared orders received from operators
-                </p>
               </div>
 
 
               <div className="qc-profile">
+               {renderReportButton()}
 
                 <div className="qc-profile-circle">
                   Q
@@ -1209,64 +1838,77 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
             {/* SUMMARY */}
 
-            <div className="qc-summary-grid">
+            <div className="qc-summary-grid qc-pending-summary">
 
-              <div className="qc-card">
-                <p>Waiting Inspection</p>
-                <h2>{waitingInspectionCount}</h2>
+              {[
+                {
+                  label: "All Orders",
+                  count: qcOrders.length,
+                  subtitle: "Total QC orders",
+                  color: "qc-pink",
+                  status: "All"
+                },
+                {
+                  label: "Waiting Inspection",
+                  count: waitingInspectionCount,
+                  subtitle: "Pending QC",
+                  color: "qc-pink",
+                  status: "Pending"
+                },
+                {
+                  label: "Inspecting",
+                  count: inspectingCount,
+                  subtitle: "In progress",
+                  color: "qc-blue",
+                  status: "Inspecting"
+                },
+                {
+                  label: "Recheck Required",
+                  count: recheckRequiredCount,
+                  subtitle: "Needs reinspection",
+                  color: "qc-yellow",
+                  status: "Recheck"
+                },
+                {
+                  label: "Priority Inspection",
+                  count: priorityInspectionCount,
+                  subtitle: "Urgent attention",
+                  color: "qc-red",
+                  status: "Priority"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.status}
+                  className={`qc-card qc-pending-card ${
+                    (card.status === "Priority"
+                      ? showPriorityOnly
+                      : !showPriorityOnly &&
+                        pendingStatusFilter === card.status)
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => {
+                    setPendingSearch("");
+                    setShowPriorityOnly(card.status === "Priority");
+                    setPendingStatusFilter(
+                      card.status === "Priority" ? "All" : card.status
+                    );
+                  }}
+                >
+                  <p>{card.label}</p>
+                  <h2>{card.count}</h2>
 
-                <span className="qc-pink">
-                  Pending QC
-                </span>
-              </div>
-
-
-              <div className="qc-card">
-                <p>Inspecting</p>
-                <h2>{inspectingCount}</h2>
-
-                <span className="qc-blue">
-                  In progress
-                </span>
-              </div>
-
-
-              <div className="qc-card">
-                <p>Recheck Required</p>
-                <h2>{recheckRequiredCount}</h2>
-
-                <span className="qc-yellow">
-                  Needs reinspection
-                </span>
-              </div>
-
-
-              <div
-                className="qc-card"
-                onClick={() => {
-                  setShowPriorityOnly((prev) => !prev);
-                  setPendingSearch("");
-                  setPendingStatusFilter("All");
-                }}
-                style={{
-                  cursor: "pointer",
-                  outline: showPriorityOnly ? "2px solid #d62c87" : "none",
-                }}
-              >
-                <p>Priority Inspection</p>
-                <h2>{priorityInspectionCount}</h2>
-
-                <span className="qc-red">
-                  Urgent attention
-                </span>
-              </div>
+                  <span className={card.color}>
+                    {card.subtitle}
+                  </span>
+                </button>
+              ))}
 
             </div>
 
 
             {/* INSPECTION TABLE */}
-
-            <div className="qc-panel">
 
               <div className="qc-section-header">
 
@@ -1274,10 +1916,6 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                   <h3>
                     Orders Awaiting Inspection
                   </h3>
-
-                  <p className="qc-section-subtitle">
-                    Review prepared orders and perform quality inspection
-                  </p>
                 </div>
 
               </div>
@@ -1293,21 +1931,34 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                 />
 
                 <select
-                  value={pendingStatusFilter}
-                  onChange={(e) => setPendingStatusFilter(e.target.value)}
+                  value={showPriorityOnly ? "Priority" : pendingStatusFilter}
+                  onChange={(e) => {
+                    const value = e.target.value;
+
+                    setShowPriorityOnly(value === "Priority");
+                    setPendingStatusFilter(
+                      value === "Priority" ? "All" : value
+                    );
+                  }}
                 >
                   <option value="All">All Inspection Status</option>
                   <option value="Pending">Waiting QC</option>
                   <option value="Inspecting">Inspecting</option>
                   <option value="Recheck">Recheck</option>
+                  <option value="Priority">Priority Inspection</option>
                 </select>
 
               </div>
 
+              <div className="qc-panel qc-pending-table-panel">
 
-              <table>
+                <table
+                  className={`qc-pending-table ${
+                    showPriorityOnly ? "qc-priority-table" : ""
+                  }`}
+                >
 
-                <thead>
+                  <thead>
 
                   <tr>
                     <th>Sent to QC</th>
@@ -1329,13 +1980,7 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
 
                 <tbody>
-                  {[...filteredQCOrders]
-                    .sort(
-                      (a, b) =>
-                        new Date(a.Sent_To_QC_At || 0) -
-                        new Date(b.Sent_To_QC_At || 0)
-                    )
-                    .map((order) => (
+                  {paginatedQCOrders.map((order) => (
                       <tr key={order.Order_ID}>
 
                         <td>
@@ -1537,6 +2182,50 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
               </table>
 
+              <div className="qc-pending-pagination">
+
+                <span>
+                  Showing{" "}
+                  {filteredQCOrders.length === 0
+                    ? 0
+                    : pendingStartIndex + 1}
+                  {"–"}
+                  {Math.min(
+                    pendingStartIndex + pendingRowsPerPage,
+                    filteredQCOrders.length
+                  )}
+                  {" of "}
+                  {filteredQCOrders.length} orders
+                </span>
+
+                <div className="qc-pending-page-controls">
+
+                  <button
+                    disabled={currentPendingPage === 1}
+                    onClick={() =>
+                      setPendingPage(currentPendingPage - 1)
+                    }
+                  >
+                    {"<"}
+                  </button>
+
+                  <span>
+                    {currentPendingPage} / {totalPendingPages}
+                  </span>
+
+                  <button
+                    disabled={currentPendingPage === totalPendingPages}
+                    onClick={() =>
+                      setPendingPage(currentPendingPage + 1)
+                    }
+                  >
+                    {">"}
+                  </button>
+
+                </div>
+
+              </div>
+
             </div>
           </>
         )}
@@ -1547,27 +2236,32 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
             className="qc-panel qc-inspection-panel"
           >
 
-            <div className="qc-section-header">
+            <div className="qc-inspect-heading">
 
-              <div>
-                <h3>Inspection Checklist</h3>
-
-                <p className="qc-section-subtitle">
-                  Complete the quality inspection for this order
-                </p>
-              </div>
-
-              <button
-                className="qc-close-btn"
-                onClick={() => {
-                  setSelectedInspection(null);
-                  setShowRejectReason(false);
-                }}
+            <button
+              className="qc-inspect-back"
+              onClick={() => {
+                setSelectedInspection(null);
+                setShowRejectReason(false);
+              }}
+            >
+              <svg
+                width="36"
+                height="30"
+                viewBox="0 0 36 30"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                Close
-              </button>
+                <path d="M34 15H4M4 15L11 8M4 15L11 22" />
+              </svg>
+            </button>
 
-            </div>
+            <h2>Inspection Checklist</h2>
+
+          </div>
 
 
     {/* ORDER INFORMATION */}
@@ -1684,7 +2378,23 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
     {/* CHECKLIST */}
 
-    <div className="qc-checklist-grid">
+      <div className="qc-inspect-workspace">
+
+        <div className="qc-inspect-checklist-panel">
+
+          <h3>Inspection Checklist</h3>
+
+          <div className="qc-current-product">
+            <span>
+              Product {selectedProductIndex + 1} of {selectedInspection.items.length}
+            </span>
+
+            <h4>{currentProduct?.Product_Name}</h4>
+
+            <p>Quantity: {currentProduct?.Quantity}</p>
+          </div>
+
+          <div className="qc-checklist-grid">
       {[
         ["correctProduct", "Correct Product"],
         ["correctQuantity", "Correct Quantity"],
@@ -1709,28 +2419,83 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
     <div style={{ marginTop: "20px", marginBottom: "20px" }}>
 
-      {/* BUTTON PINK */}
-      <button
-        type="button"
-        className="qc-action-btn"
-        onClick={handleContinueProduct}
-        style={{
-          width: "100%",
-          padding: "12px",
-          marginBottom: "20px",
-        }}
-      >
-        {selectedProductIndex === selectedInspection.items.length - 1
-          ? "Save Last Product"
-          : "Continue to Next Product"}
-      </button>
+      <div className="qc-save-product-row">
+
+        <div className="qc-product-navigation">
+
+        <button
+          type="button"
+          disabled={selectedProductIndex === 0}
+          onClick={() =>
+            setSelectedProductIndex((prev) => prev - 1)
+          }
+        >
+          {"<"} Previous
+        </button>
+
+        <button
+          type="button"
+          disabled={
+            selectedProductIndex ===
+            selectedInspection.items.length - 1
+          }
+          onClick={() =>
+            setSelectedProductIndex((prev) => prev + 1)
+          }
+        >
+          Next {">"}
+        </button>
+
+      </div>
+
+        <button
+          type="button"
+          className="qc-save-product-btn"
+          onClick={handleContinueProduct}
+        >
+          {selectedProductIndex === selectedInspection.items.length - 1
+            ? "Save Product"
+            : "Save & Next"}
+        </button>
+      </div>
 
       {/* PRODUCT INSPECTION PROGRESS */}
-      <p style={{ fontWeight: "600", marginBottom: "12px" }}>
-        Product Inspection Progress:{" "}
-        {Object.keys(productInspectionResults).length} /{" "}
-        {selectedInspection.items.length} Completed
-      </p>
+      </div>
+        </div>
+
+        <div className="qc-inspect-progress-panel">
+
+          <h3>Inspection Progress</h3>
+
+          <div
+            className="qc-inspect-donut"
+            style={{
+              background: `conic-gradient(
+                #91677C ${
+                  (Object.keys(productInspectionResults).length /
+                    Math.max(1, selectedInspection.items.length)) * 100
+                }%,
+                #F0E3EA 0
+              )`
+            }}
+          >
+            <div className="qc-inspect-donut-center">
+              <strong>
+                {Math.round(
+                  (Object.keys(productInspectionResults).length /
+                    Math.max(1, selectedInspection.items.length)) * 100
+                )}%
+              </strong>
+              <span>Completed</span>
+            </div>
+          </div>
+
+          <p className="qc-inspect-progress-count">
+            {Object.keys(productInspectionResults).length} /{" "}
+            {selectedInspection.items.length} Products Inspected
+          </p>
+
+          <h4>Product List</h4>
 
       <div style={{ marginBottom: "15px" }}>
         {selectedInspection.items.map((item, index) => {
@@ -1767,154 +2532,153 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
         })}
       </div>
 
-    </div>
-
     {/* INSPECTION ACTION */}
 
-    
-<div className="qc-inspection-actions">
-  <button
-    type="button"
-    className="qc-pass-btn"
-    style={{ width: "100%" }}
-    onClick={async () => {
-      if (!selectedInspection) return;
+    <div className="qc-inspection-actions">
+      <button
+        type="button"
+        className="qc-pass-btn"
+        style={{ width: "100%" }}
+        onClick={async () => {
+          if (!selectedInspection) return;
 
-      const items = selectedInspection.items || [];
+          const items = selectedInspection.items || [];
 
-      if (items.length === 0) {
-        alert("No products found in this order.");
-        return;
-      }
+          if (items.length === 0) {
+            alert("No products found in this order.");
+            return;
+          }
 
-      const allProductsInspected = items.every(
-        (_, index) => productInspectionResults[index]
-      );
+          const allProductsInspected = items.every(
+            (_, index) => productInspectionResults[index]
+          );
 
-      if (!allProductsInspected) {
-        alert("Please complete inspection for all products first.");
-        return;
-      }
+          if (!allProductsInspected) {
+            alert("Please complete inspection for all products first.");
+            return;
+          }
 
-      const productResults = items.map(
-        (_, index) => productInspectionResults[index]
-      );
+          const productResults = items.map(
+            (_, index) => productInspectionResults[index]
+          );
 
-      const failedProducts = productResults.filter(
-        (product) => product.result === "Rejected"
-      );
+          const failedProducts = productResults.filter(
+            (product) => product.result === "Rejected"
+          );
 
-      const hasRejectedProducts = failedProducts.length > 0;
+          const hasRejectedProducts = failedProducts.length > 0;
 
-      const finalResult = hasRejectedProducts
-        ? "Rejected"
-        : selectedInspection.isRecheck
-        ? "Passed (After Recheck)"
-        : "Passed";
+          const finalResult = hasRejectedProducts
+            ? "Rejected"
+            : selectedInspection.isRecheck
+            ? "Passed (After Recheck)"
+            : "Passed";
 
-      const inspectedAt = new Date().toISOString();
+          const inspectedAt = new Date().toISOString();
 
-      const checklistData = productResults.map(
-        (product) => product.checklist
-      );
+          const checklistData = productResults.map(
+            (product) => product.checklist
+          );
 
-      const rejectedProductData = failedProducts.map((product) => ({
-        Product_Name: product.productName,
-        Quantity: Number(product.quantity || 0),
-        Rejection_Reasons: product.rejectionReasons || [],
-      }));
+          const rejectedProductData = failedProducts.map((product) => ({
+            Product_Name: product.productName,
+            Quantity: Number(product.quantity || 0),
+            Rejection_Reasons: product.rejectionReasons || [],
+          }));
 
-      try {
-        const orderRef = doc(
-          db,
-          "orders",
-          selectedInspection.orderId
-        );
+          try {
+            const orderRef = doc(
+              db,
+              "orders",
+              selectedInspection.orderId
+            );
 
-        const inspectionData = {
-          Order_ID: selectedInspection.orderId,
-          Customer_Name: selectedInspection.customer,
-          items,
-          QC_Result: finalResult,
-          QC_Inspected_At: inspectedAt,
-          QC_Reject_Note: hasRejectedProducts
-            ? failedProducts
-                .map(
-                  (product) =>
-                    `${product.productName}: ${(product.rejectionReasons || []).join(", ")}`
-                )
-                .join("; ")
-            : "",
-          QC_Rejected_Products: rejectedProductData,
-          QC_Product_Inspections: productResults,
-          QC_Checklist: checklistData,
-          Inspector: "QC 01",
-        };
+            const inspectionData = {
+              Order_ID: selectedInspection.orderId,
+              Customer_Name: selectedInspection.customer,
+              items,
+              QC_Result: finalResult,
+              QC_Inspected_At: inspectedAt,
+              QC_Reject_Note: hasRejectedProducts
+                ? failedProducts
+                    .map(
+                      (product) =>
+                        `${product.productName}: ${(product.rejectionReasons || []).join(", ")}`
+                    )
+                    .join("; ")
+                : "",
+              QC_Rejected_Products: rejectedProductData,
+              QC_Product_Inspections: productResults,
+              QC_Checklist: checklistData,
+              Inspector: "QC 01",
+            };
 
-        if (hasRejectedProducts) {
-          await updateDoc(orderRef, {
-            QC_Status: "Rejected",
-            QC_Result: "Rejected",
-            Order_Status: "Rejected by QC",
-            QC_Reject_Note: inspectionData.QC_Reject_Note,
-            QC_Rejected_At: inspectedAt,
-            QC_Rejected_Products: rejectedProductData,
-            QC_Product_Inspections: productResults,
-            QC_Checklist: checklistData,
-          });
-        } else {
-          await updateDoc(orderRef, {
-            QC_Status: "Approved",
-            QC_Result: finalResult,
-            Order_Status: "QC Approved",
-            Delivery_Status: "Pending Delivery",
-            QC_Product_Inspections: productResults,
-            QC_Final_Checklist: checklistData,
-            QC_Completed_At: inspectedAt,
-          });
-        }
+            if (hasRejectedProducts) {
+              await updateDoc(orderRef, {
+                QC_Status: "Rejected",
+                QC_Result: "Rejected",
+                Order_Status: "Rejected by QC",
+                QC_Reject_Note: inspectionData.QC_Reject_Note,
+                QC_Rejected_At: inspectedAt,
+                QC_Rejected_Products: rejectedProductData,
+                QC_Product_Inspections: productResults,
+                QC_Checklist: checklistData,
+              });
+            } else {
+              await updateDoc(orderRef, {
+                QC_Status: "Approved",
+                QC_Result: finalResult,
+                Order_Status: "QC Approved",
+                Delivery_Status: "Pending Delivery",
+                QC_Product_Inspections: productResults,
+                QC_Final_Checklist: checklistData,
+                QC_Completed_At: inspectedAt,
+              });
+            }
 
-        await addDoc(
-          collection(db, "qc_inspections"),
-          inspectionData
-        );
+            await addDoc(
+              collection(db, "qc_inspections"),
+              inspectionData
+            );
 
-        setQcOrders((prevOrders) =>
-          prevOrders.filter(
-            (order) =>
-              order.Order_ID !== selectedInspection.orderId
-          )
-        );
+            setQcOrders((prevOrders) =>
+              prevOrders.filter(
+                (order) =>
+                  order.Order_ID !== selectedInspection.orderId
+              )
+            );
 
-        setInspectionStatuses((prev) => ({
-          ...prev,
-          [selectedInspection.orderId]: finalResult,
-        }));
+            setInspectionStatuses((prev) => ({
+              ...prev,
+              [selectedInspection.orderId]: finalResult,
+            }));
 
-        setSelectedInspection(null);
-        setRecheckNote("");
-        setProductChecklists({});
-        setProductInspectionResults({});
-        setSelectedProductIndex(0);
+            setSelectedInspection(null);
+            setRecheckNote("");
+            setProductChecklists({});
+            setProductInspectionResults({});
+            setSelectedProductIndex(0);
 
-        alert(
-          hasRejectedProducts
-            ? "Order rejected and sent back to Operator."
-            : "Order passed QC inspection successfully."
-        );
-      } catch (error) {
-        console.error("Error completing QC inspection:", error);
-        alert("Failed to save QC inspection. Please try again.");
-      }
-    }}
-  >
-    Complete Inspection
-  </button>
-</div>
+            alert(
+              hasRejectedProducts
+                ? "Order rejected and sent back to Operator."
+                : "Order passed QC inspection successfully."
+            );
+          } catch (error) {
+            console.error("Error completing QC inspection:", error);
+            alert("Failed to save QC inspection. Please try again.");
+          }
+        }}
+      >
+          Complete Inspection
+          </button>
+        </div>
 
+        </div>
+        </div>
 
-  </div>
-)}
+        </div>
+        )}
 
         {/* =========================
             INSPECTION RESULTS
@@ -1922,18 +2686,39 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
         {activePage === "results" && (
         <>
+          {fromDashboard && (
+            <button
+              className="qc-back-dashboard-btn"
+              onClick={() => {
+                setFromDashboard(false);
+                setActivePage("dashboard");
+              }}
+            >
+              <svg
+                width="36"
+                height="30"
+                viewBox="0 0 36 30"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3.5"
+                strokeLinecap="butt"
+                strokeLinejoin="miter"
+              >
+                <path d="M34 15H4M4 15L11 8M4 15L11 22" />
+              </svg>
+            </button>
+          )}
+
             <div className="qc-topbar">
 
             <div>
                 <h1>Inspection Results</h1>
 
-                <p>
-                Review passed, rejected and recheck inspection results
-                </p>
             </div>
 
 
             <div className="qc-profile">
+              {renderReportButton()}
 
                 <div className="qc-profile-circle">
                 Q
@@ -1951,45 +2736,72 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
             {/* SUMMARY */}
 
-            <div className="qc-summary-grid">
+            <div className="qc-summary-grid qc-results-summary">
 
-            <div className="qc-card">
-                <p>Total Inspected</p>
-                <h2>{totalInspectionResults}</h2>
-            </div>
+              {[
+                {
+                  label: "Total Inspected",
+                  count: totalInspectionResults,
+                  subtitle: "All inspection records",
+                  color: "#75465D",
+                  status: "All"
+                },
+                {
+                  label: "Passed",
+                  count: passedInspectionResults,
+                  subtitle: "Quality checks passed",
+                  color: "#16A34A",
+                  status: "Passed"
+                },
+                {
+                  label: "Rejected",
+                  count: rejectedInspectionResults,
+                  subtitle: "Failed quality checks",
+                  color: "#DC2626",
+                  status: "Rejected"
+                },
+                {
+                  label: "Recheck",
+                  count: recheckInspectionResults,
+                  subtitle: "Requires reinspection",
+                  color: "#D97706",
+                  status: "Recheck"
+                }
+              ].map((card) => (
+                <button
+                  type="button"
+                  key={card.status}
+                  className={`qc-card qc-pending-card ${
+                    (
+                      resultStatusFilter === card.status ||
+                      (
+                        card.status === "Passed" &&
+                        resultStatusFilter === "Passed (After Recheck)"
+                      )
+                    ) ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setResultSearch("");
+                    setResultStatusFilter(card.status);
+                  }}
+                >
+                  <p>{card.label}</p>
+                  <h2>{card.count}</h2>
 
-
-            <div className="qc-card">
-                <p>Passed</p>
-                <h2>{passedInspectionResults}</h2>
-            </div>
-
-
-            <div className="qc-card">
-                <p>Rejected</p>
-                <h2>{rejectedInspectionResults}</h2>
-            </div>
-
-
-            <div className="qc-card">
-                <p>Recheck</p>
-                <h2>{recheckInspectionResults}</h2>
-            </div>
+                  <span style={{ color: card.color }}>
+                    {card.subtitle}
+                  </span>
+                </button>
+              ))}
 
             </div>
 
 
             {/* RESULT TABLE */}
 
-            <div className="qc-panel">
-
             <div className="qc-section-header">
               <div>
                 <h3>Inspection Records</h3>
-
-                <p className="qc-section-subtitle">
-                  View completed inspection outcomes and remarks
-                </p>
               </div>
             </div>
 
@@ -2010,13 +2822,17 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                 <option value="All">All Results</option>
                 <option value="Passed">Passed</option>
                 <option value="Passed (After Recheck)">Passed (After Recheck)</option>
+                <option value="Passed (After Reject)">Passed (After Reject)</option>
                 <option value="Rejected">Rejected</option>
                 <option value="Recheck">Recheck</option>
               </select>
 
             </div>
 
-            <table>
+           <div className="qc-panel qc-results-table-panel">
+
+            <div className="qc-results-table-scroll">
+             <table className="qc-results-table">
 
                 <thead>
 
@@ -2036,13 +2852,7 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
                 <tbody>
 
-                  {[...filteredInspectionResults]
-                    .sort(
-                      (a, b) =>
-                        new Date(b.inspectedAt || 0) -
-                        new Date(a.inspectedAt || 0)
-                    )
-                    .map((result, index) => (
+                  {paginatedInspectionResults.map((result, index) => (
                     <tr key={`${result.orderId}-${index}`}>
 
                       <td>
@@ -2069,8 +2879,11 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                           className={
                             result.result === "Recheck"
                               ? "qc-status qc-yellow-status"
-                              : result.result === "Passed" ||
-                                result.result === "Passed (After Recheck)"
+                              : [
+                                  "Passed",
+                                  "Passed (After Recheck)",
+                                  "Passed (After Reject)"
+                                ].includes(result.result)
                               ? "qc-status qc-green-status"
                               : "qc-status qc-red-status"
                           }
@@ -2082,7 +2895,10 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                       <td>{result.remarks}</td>
 
                       <td>
-                        <button className="qc-action-btn">
+                        <button
+                          className="qc-action-btn"
+                          onClick={() => setSelectedResult(result)}
+                        >
                           View
                         </button>
                       </td>
@@ -2092,6 +2908,51 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                 </tbody>
 
             </table>
+              </div>
+
+              <div className="qc-pending-pagination">
+
+              <span>
+                Showing{" "}
+                {filteredInspectionResults.length === 0
+                  ? 0
+                  : resultStartIndex + 1}
+                {"–"}
+                {Math.min(
+                  resultStartIndex + resultRowsPerPage,
+                  filteredInspectionResults.length
+                )}
+                {" of "}
+                {filteredInspectionResults.length} records
+              </span>
+
+              <div className="qc-pending-page-controls">
+
+                <button
+                  disabled={currentResultPage === 1}
+                  onClick={() =>
+                    setResultPage(currentResultPage - 1)
+                  }
+                >
+                  {"<"}
+                </button>
+
+                <span>
+                  {currentResultPage} / {totalResultPages}
+                </span>
+
+                <button
+                  disabled={currentResultPage === totalResultPages}
+                  onClick={() =>
+                    setResultPage(currentResultPage + 1)
+                  }
+                >
+                  {">"}
+                </button>
+
+              </div>
+
+            </div>
 
             </div>
         </>
@@ -2104,18 +2965,70 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
         {activePage === "qualityHistory" && (
         <>
+
+          {fromDashboard && (
+            <button
+              className="qc-back-dashboard-btn"
+              aria-label="Back to Dashboard"
+              onClick={() => {
+                setFromDashboard(false);
+                setActivePage("dashboard");
+              }}
+            >
+              <svg
+                width="36"
+                height="30"
+                viewBox="0 0 36 30"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3"
+                strokeLinecap="butt"
+                strokeLinejoin="miter"
+              >
+                <path d="M34 15H4M4 15L11 8M4 15L11 22" />
+              </svg>
+            </button>
+          )}
+          
+            {activeHistoryCard !== "overview" && (
+              <button
+                className="qc-back-dashboard-btn"
+                title="Back to Quality History"
+                onClick={() => {
+                  setActiveHistoryCard("overview");
+                  setShowRecurringDetails(false);
+                }}
+              >
+                <svg
+                  width="36"
+                  height="30"
+                  viewBox="0 0 36 30"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M34 15H4M4 15L11 8M4 15L11 22" />
+                </svg>
+              </button>
+            )}
+
             <div className="qc-topbar">
 
             <div>
-                <h1>Quality History</h1>
-
-                <p>
-                Review historical quality records and recurring inspection issues
-                </p>
+                <h1>
+                  {activeHistoryCard === "overview"
+                    ? "Quality History"
+                    : activeHistoryCard === "Recurring"
+                    ? "Recurring Issues"
+                    : "Quality Records"}
+                </h1>
             </div>
 
 
             <div className="qc-profile">
+              {renderReportButton()}
 
                 <div className="qc-profile-circle">
                 Q
@@ -2133,63 +3046,140 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
             {/* SUMMARY */}
 
-            <div className="qc-summary-grid">
+            {activeHistoryCard === "overview" && (
 
-            <div className="qc-card">
-                <p>Total Inspections</p>
-                <h2>{totalInspections}</h2>
+            <div className="qc-history-performance">
 
-                <span className="qc-pink">
-                This month
-                </span>
+              <div className="qc-history-performance-info">
+
+                <h3>Quality Performance</h3>
+                <p>Overall inspection performance</p>
+
+                <div className="qc-history-performance-track">
+
+                <div
+                  style={{
+                    width: `${historyPassRate}%`,
+                    background: "#75465D"
+                  }}
+                >
+                  <span className="qc-performance-tooltip">
+                    Passed: {totalPassed} records
+                    ({historyPassRate.toFixed(1)}%)
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    width: `${historyIssueRate}%`,
+                    background: "#C96B7D"
+                  }}
+                >
+                  <span className="qc-performance-tooltip">
+                    Quality Issues: {totalIssues} records
+                    ({historyIssueRate.toFixed(1)}%)
+                  </span>
+                </div>
+
+                {historyOtherRate > 0 && (
+                  <div
+                    style={{
+                      width: `${historyOtherRate}%`,
+                      background: "#C9C2C6"
+                    }}
+                  >
+                    <span className="qc-performance-tooltip">
+                      Other: {totalInspections - totalPassed - totalIssues} records
+                      ({historyOtherRate.toFixed(1)}%)
+                    </span>
+                  </div>
+                )}
+
+              </div>
+
+                <div className="qc-history-performance-legend">
+
+                  <span>
+                    <i style={{ background: "#75465D" }} />
+                    Passed
+                  </span>
+
+                  <span>
+                    <i style={{ background: "#C96B7D" }} />
+                    Quality Issues
+                  </span>
+
+                  {historyOtherRate > 0 && (
+                    <span>
+                      <i style={{ background: "#C9C2C6" }} />
+                      Other
+                    </span>
+                  )}
+
+                </div>
+
+              </div>
+
+              <div className="qc-history-gauge">
+
+                <svg viewBox="0 0 200 125">
+
+                  <path
+                    d="M20 100 A80 80 0 0 1 180 100"
+                    fill="none"
+                    stroke="#E5D5DD"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                  />
+
+                  <path
+                    d="M20 100 A80 80 0 0 1 180 100"
+                    fill="none"
+                    stroke="#75465D"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    pathLength="100"
+                    strokeDasharray={`${historyPassRate} 100`}
+                  />
+
+                  <text
+                    x="100"
+                    y="85"
+                    textAnchor="middle"
+                    fontSize="30"
+                    fontWeight="700"
+                    fill="#482335"
+                  >
+                    {historyPassRate.toFixed(1)}%
+                  </text>
+
+                  <text
+                    x="100"
+                    y="106"
+                    textAnchor="middle"
+                    fontSize="12"
+                    fill="#777"
+                  >
+                    Pass Rate
+                  </text>
+
+                </svg>
+
+              </div>
+
             </div>
 
-
-            <div className="qc-card">
-                <p>Passed</p>
-                <h2>{totalPassed}</h2>
-
-                <span className="qc-green">
-                Successful inspections
-                </span>
-            </div>
-
-
-            <div className="qc-card">
-                <p>Quality Issues</p>
-                <h2>{totalIssues}</h2>
-
-                <span className="qc-red">
-                Rejected or recheck
-                </span>
-            </div>
-
-
-            
-            <div
-              className="qc-card"
-              onClick={() => setShowRecurringDetails(!showRecurringDetails)}
-              style={{ cursor: "pointer" }}
-            >
-              <p>Recurring Issues</p>
-              <h2>{recurringIssues}</h2>
-
-              <span className="qc-yellow">
-                {showRecurringDetails ? "Click to close" : "Click to view repeated defects"}
-              </span>
-            </div>
-
-
-            </div>
+          )}
 
             
             {showRecurringDetails && (
               <div className="qc-panel" style={{ marginBottom: "24px" }}>
+
+              <div className="qc-section-header">
+
                 <h3>Recurring Quality Issues</h3>
 
-                <p className="qc-section-subtitle">
-                  Products with the same quality issue detected in multiple orders
-                </p>
+              </div>
 
                 {recurringIssueList.length > 0 ? (
                   <table>
@@ -2222,254 +3212,453 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
             {/* MOST PROBLEMATIC PRODUCT */}
 
-            <div className="qc-panel qc-problem-product">
+            {activeHistoryCard === "overview" && (
+             <>
 
-            <div className="qc-section-header">
-                <div>
-                <h3>Most Problematic Product</h3>
+           <div
+              className="qc-panel qc-problem-product"
+              ref={problematicProductRef}
+            >
 
-                <p className="qc-section-subtitle">
-                    Product with the highest number of detected quality issues this month
-                </p>
-                </div>
-            </div>
+            <div className="qc-problem-visual-heading">
 
-            <div className="qc-problem-product-content">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#F2C3A0"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 3 2 20h20L12 3Z" />
+              <path d="M12 9v4M12 17h.01" />
+            </svg>
 
-                <div className="qc-problem-product-info">
-                    <p className="qc-problem-label">
-                    Highest Issue Detection
-                    </p>
+            <h3>Most Problematic Product</h3>
 
-                    <div className="qc-problem-product-list">
-                      {mostProblematicProducts.length > 0 ? (
-                        mostProblematicProducts.map(([productName], index) => (
-                          <h2 key={productName} style={{ marginBottom: "12px" }}>
-                            {mostProblematicProducts.length > 1
-                              ? `${index + 1}. ${productName}`
-                              : productName}
-                          </h2>
-                        ))
-                      ) : (
-                        <h2>No quality issues detected</h2>
-                      )}
-                    </div>
-                </div>
+            <button
+              className="qc-product-ranking-btn"
+              onClick={() => {
+                if (showProductRankings) {
+                  closeProductRankings();
+                } else {
+                  setShowProductRankings(true);
+                }
+              }}
+            >
+              {showProductRankings
+                ? "Hide Rankings"
+                : "View Product Rankings"}
 
-                <div className="qc-problem-stats">
+              <span>{showProductRankings ? "⌃" : "›"}</span>
+            </button>
 
-                    <div className="qc-problem-stat-card">
-                    <span>Main Issue</span>
+          </div>
+
+            <div className="qc-problem-visual-content">
+
+              <div className="qc-problem-visual-info">
+
+                {mostProblematicProducts.length > 0 ? (
+                  mostProblematicProducts.map(([productName], index) => (
+                    <h2 key={productName}>
+                      {mostProblematicProducts.length > 1
+                        ? `${index + 1}. ${productName}`
+                        : productName}
+                    </h2>
+                  ))
+                ) : (
+                  <h2>No quality issues detected</h2>
+                )}
+
+                <div className="qc-problem-main-issue">
+
+                  <svg
+                    width="25"
+                    height="25"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#F2C3A0"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <rect x="3" y="5" width="18" height="16" rx="2" />
+                    <path d="M7 3v4M17 3v4M3 10h18M9 13l6 5M15 13l-6 5" />
+                  </svg>
+
+                  <div>
+                    <span>Main Quality Issue</span>
                     <strong>{mostCommonIssue}</strong>
-                    </div>
-
-                    <div className="qc-problem-stat-card">
-                    <span>Rejected</span>
-                    <strong>{mostProblematicRejectedCount} Orders</strong>
-                    </div>
-
-                    <div className="qc-problem-stat-card">
-                    <span>Passed After Recheck</span>
-                    <strong>{mostProblematicRecheckPassedCount} Orders</strong>
-                    </div>
+                  </div>
 
                 </div>
+
+              </div>
+
+              <div className="qc-problem-visual-bars">
+
+                <div>
+
+                  <div className="qc-problem-visual-label">
+                    <span style={{ color: "#F4C5CE" }}>
+                      Rejected
+                    </span>
+                    <strong>
+                      {mostProblematicRejectedCount} Orders
+                    </strong>
+                  </div>
+
+                  <div className="qc-problem-visual-track">
+                    <div
+                      style={{
+                        width: `${mostProblematicRejectedCount / maxProblematicCount * 100}%`,
+                        background: "#E394A6"
+                      }}
+                    />
+                  </div>
+
+                </div>
+
+                <div>
+
+                  <div className="qc-problem-visual-label">
+                    <span style={{ color: "#C4E5D3" }}>
+                      Passed After Recheck
+                    </span>
+                    <strong>
+                      {mostProblematicRecheckPassedCount} Orders
+                    </strong>
+                  </div>
+
+                  <div className="qc-problem-visual-track">
+                    <div
+                      style={{
+                        width: `${mostProblematicRecheckPassedCount / maxProblematicCount * 100}%`,
+                        background: "#8CC5A6"
+                      }}
+                    />
+                  </div>
+
+                </div>
+
+              </div>
+
+            </div>
+
+          </div>
+
+
+            {showProductRankings && (
+
+            <div
+              className="qc-panel qc-product-ranking-panel"
+              ref={productRankingRef}
+            >
+
+              <div className="qc-product-ranking-header">
+
+              <h3>Problematic Product Rankings</h3>
+
+              <div className="qc-ranking-header-actions">
+
+                <select
+                  value={productRankingLimit}
+                  onChange={(e) =>
+                    setProductRankingLimit(Number(e.target.value))
+                  }
+                >
+                  <option value={3}>Top 3</option>
+                  <option value={5}>Top 5</option>
+                  <option value={10}>Top 10</option>
+                </select>
+
+                <button
+                  className="qc-ranking-close-btn"
+                  onClick={closeProductRankings}
+                  title="Close Rankings"
+                  aria-label="Close Rankings"
+                >
+                  ×
+                </button>
+
+              </div>
+
+            </div>
+
+              <table className="qc-product-ranking-table">
+
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Product</th>
+                    <th>Main Quality Issue</th>
+                    <th>Rejected Orders</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+
+                  {problematicProductRankings.length === 0 ? (
+
+                    <tr>
+                      <td colSpan={4}>
+                        No problematic products found
+                      </td>
+                    </tr>
+
+                  ) : (
+
+                    paginatedProductRankings.map((product, index) => (
+
+                        <tr key={product.productName}>
+
+                          <td>
+                            <span className="qc-product-rank-number">
+                              {String(rankingStartIndex + index + 1).padStart(2, "0")}
+                            </span>
+                          </td>
+
+                          <td>{product.productName}</td>
+
+                          <td>{product.mainIssue}</td>
+
+                          <td>
+                            <span className="qc-product-rejected-count">
+                              {product.rejectedCount}
+                            </span>
+                          </td>
+
+                        </tr>
+
+                      ))
+
+                  )}
+
+                </tbody>
+
+              </table>
+              
+                  <div className="qc-pending-pagination">
+
+                  <span>
+                    Showing{" "}
+                    {limitedProductRankings.length === 0
+                      ? 0
+                      : rankingStartIndex + 1}
+                    {" - "}
+                    {Math.min(
+                      rankingStartIndex + productRankingRowsPerPage,
+                      limitedProductRankings.length
+                    )}
+                    {" of "}
+                    {limitedProductRankings.length} products
+                  </span>
+
+                  <div className="qc-pending-page-controls">
+
+                    <button
+                      disabled={currentRankingPage === 1}
+                      onClick={() =>
+                        setProductRankingPage(currentRankingPage - 1)
+                      }
+                    >
+                      &lt;
+                    </button>
+
+                    <span>
+                      {currentRankingPage} / {totalRankingPages}
+                    </span>
+
+                    <button
+                      disabled={currentRankingPage >= totalRankingPages}
+                      onClick={() =>
+                        setProductRankingPage(currentRankingPage + 1)
+                      }
+                    >
+                      &gt;
+                    </button>
+
+                  </div>
 
                 </div>
 
             </div>
 
+          )}
 
            {/* HISTORY OVERVIEW */}
 
-            <div className="qc-dashboard-grid">
-
-              <div className="qc-panel">
-
-                <h3>Common Quality Issues</h3>
-
-                <div className="qc-history-list">
-
-                  <div className="qc-history-item">
-
-                    <div>
-                      <strong>Damaged Packaging</strong>
-                      <p>Most frequently reported defect</p>
-                    </div>
-
-                    <span className="qc-status qc-red-status">
-                      {commonIssueCounts["Damaged Packaging"] || 0} Cases
-                    </span>
-
-                  </div>
-
-
-                  <div className="qc-history-item">
-
-                    <div>
-                      <strong>Quantity Mismatch</strong>
-                      <p>Incorrect quantity found during inspection</p>
-                    </div>
-
-                    <span className="qc-status qc-yellow-status">
-                      {commonIssueCounts["Quantity Mismatch"] || 0} Cases
-                    </span>
-
-                  </div>
-
-
-                  <div className="qc-history-item">
-
-                    <div>
-                      <strong>Wrong Product</strong>
-                      <p>Incorrect product prepared for order</p>
-                    </div>
-
-                    <span className="qc-status qc-yellow-status">
-                      {commonIssueCounts["Wrong Product"] || 0} Cases
-                    </span>
-
-                  </div>
-
-
-                  <div className="qc-history-item">
-
-                    <div>
-                      <strong>Expiry Issue</strong>
-                      <p>Product expiry date requires attention</p>
-                    </div>
-
-                    <span className="qc-status qc-red-status">
-                      {commonIssueCounts["Expiry Issue"] || 0} Cases
-                    </span>
-
-                  </div>
-
-                </div>
-
-              </div>
-
-
-              <div className="qc-panel">
-
-                <h3>Quality Insights</h3>
-
-                {commonIssueCounts["Damaged Packaging"] > 0 && (
-                  <div className="qc-alert qc-danger-alert">
-                    <strong>Packaging Issue Detected</strong>
-
-                    <p>
-                      {commonIssueCounts["Damaged Packaging"]} order(s) had packaging issues.
-                    </p>
-                  </div>
-                )}
-
-
-                {commonIssueCounts["Quantity Mismatch"] > 0 && (
-                  <div className="qc-alert qc-warning-alert">
-                    <strong>Quantity Issue Detected</strong>
-
-                    <p>
-                      {commonIssueCounts["Quantity Mismatch"]} order(s) had quantity mismatch issues.
-                    </p>
-                  </div>
-                )}
-
-
-                {commonIssueCounts["Wrong Product"] > 0 && (
-                  <div className="qc-alert qc-danger-alert">
-                    <strong>Wrong Product Detected</strong>
-
-                    <p>
-                      {commonIssueCounts["Wrong Product"]} order(s) contained the wrong product.
-                    </p>
-                  </div>
-                )}
-
-
-                {commonIssueCounts["Expiry Issue"] > 0 && (
-                  <div className="qc-alert qc-danger-alert">
-                    <strong>Expiry Issue Detected</strong>
-
-                    <p>
-                      {commonIssueCounts["Expiry Issue"]} order(s) had expiry-related problems.
-                    </p>
-                  </div>
-                )}
-
-
-                {totalIssues === 0 && (
-                  <div className="qc-alert qc-success-alert">
-                    <strong>No Quality Issues</strong>
-
-                    <p>
-                      No quality issues have been detected in the inspected orders.
-                    </p>
-                  </div>
-                )}
-
-              </div>
-
-            </div>
-
-
-            {/* QUALITY HISTORY TABLE */}
+          <div className="qc-dashboard-grid qc-history-overview">
 
             <div className="qc-panel">
 
-            <div className="qc-section-header">
+              <h3>Common Quality Issues</h3>
 
-                <div>
-                <h3>Quality Records</h3>
+              <div className="qc-history-issue-bars">
 
-                <p className="qc-section-subtitle">
-                    View previous inspection results and detected quality issues
-                </p>
-                </div>
+                {[...qualityIssueChartData]
+                  .sort((a, b) => b.count - a.count)
+                  .map((item) => (
+
+                    <div key={item.name}>
+
+                      <div className="qc-history-issue-label">
+                        <span>{item.name}</span>
+                        <strong>{item.count}</strong>
+                      </div>
+
+                      <div className="qc-history-issue-track">
+                        <div
+                          className="qc-history-issue-fill"
+                          style={{
+                            width: `${item.count / maxQualityIssueCount * 100}%`
+                          }}
+                        />
+                      </div>
+
+                    </div>
+
+                  ))}
+
+              </div>
 
             </div>
 
+            <div className="qc-panel qc-history-shortcuts">
 
+            <h3>Quality Overview</h3>
+
+            <div className="qc-history-overview-stats">
+
+              <div className="qc-history-overview-stat">
+
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#75465D"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                >
+                  <rect x="5" y="4" width="14" height="17" rx="2" />
+                  <path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4" />
+                </svg>
+
+                <h2>{totalInspections}</h2>
+                <strong>Quality Records</strong>
+              </div>
+
+              <div className="qc-history-overview-stat">
+
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#D97706"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m17 2 4 4-4 4" />
+                  <path d="M3 11V9a3 3 0 0 1 3-3h15" />
+                  <path d="m7 22-4-4 4-4" />
+                  <path d="M21 13v2a3 3 0 0 1-3 3H3" />
+                </svg>
+
+                <h2 style={{ color: "#D97706" }}>
+                  {recurringIssues}
+                </h2>
+
+                <strong>Recurring Issues</strong>
+
+              </div>
+
+            </div>
+
+            <div className="qc-history-overview-actions">
+
+              <button
+                className="qc-history-details-btn"
+                onClick={() => {
+                  setActiveHistoryCard("All");
+                  setShowRecurringDetails(false);
+                  setHistorySearch("");
+                  setHistoryResultFilter("All");
+                  setHistoryIssueFilter("All");
+                }}
+              >
+                View Records
+              </button>
+
+              <button
+                className="qc-history-details-btn"
+                onClick={() => {
+                  setActiveHistoryCard("Recurring");
+                  setShowRecurringDetails(true);
+                }}
+              >
+                View Issues
+              </button>
+
+            </div>
+
+          </div>
+
+          </div>
+
+         </>
             
-<div className="qc-history-filters">
+            )}
 
-  <input
-    type="text"
-    placeholder="Search Order ID, Product or Issue..."
-    value={historySearch}
-    onChange={(e) => setHistorySearch(e.target.value)}
-  />
+            {/* QUALITY HISTORY TABLE */}
 
-  <select
-    value={historyResultFilter}
-    onChange={(e) => setHistoryResultFilter(e.target.value)}
-  >
-    <option value="All">All Results</option>
-    <option value="Passed">Passed</option>
-    <option value="Rejected">Rejected</option>
-    <option value="Passed (After Recheck)">
-      Passed (After Recheck)
-    </option>
-  </select>
+            {["All", "Passed", "Issues"].includes(activeHistoryCard) && (
 
-  <select
-    value={historyIssueFilter}
-    onChange={(e) => setHistoryIssueFilter(e.target.value)}
-  >
-    <option value="All">All Issue Types</option>
-    <option value="Damaged Packaging">Damaged Packaging</option>
-    <option value="Quantity Mismatch">Quantity Mismatch</option>
-    <option value="Wrong Product">Wrong Product</option>
-    <option value="Product Damaged">Product Damaged</option>
-    <option value="Expiry Issue">Expiry Issue</option>
-    <option value="No Issue">No Issue</option>
-  </select>
+              <>
 
-</div>
+                <div className="qc-history-filters">
 
+                  <input
+                    type="text"
+                    placeholder="Search Order ID, Product or Issue..."
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                  />
 
+                  <select
+                    value={historyResultFilter}
+                    onChange={(e) => setHistoryResultFilter(e.target.value)}
+                  >
+              <option value="All">All Results</option>
+              <option value="Passed">Passed</option>
+              <option value="Passed (After Recheck)">Passed (After Recheck)</option>
+              <option value="Passed (After Reject)">Passed (After Reject)</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Recheck">Recheck</option>
+            </select>
 
-            <table>
+            <select
+              value={historyIssueFilter}
+              onChange={(e) => setHistoryIssueFilter(e.target.value)}
+            >
+              <option value="All">All Issue Types</option>
+              <option value="Damaged Packaging">Damaged Packaging</option>
+              <option value="Quantity Mismatch">Quantity Mismatch</option>
+              <option value="Wrong Product">Wrong Product</option>
+              <option value="Product Damaged">Product Damaged</option>
+              <option value="Expiry Issue">Expiry Issue</option>
+              <option value="No Issue">No Issue</option>
+            </select>
+
+          </div>
+
+            <div className="qc-panel qc-history-records-panel">
+
+             <table className="qc-history-table">
 
                 <thead>
 
@@ -2489,14 +3678,8 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
 
                 <tbody>
 
-                  {filteredQualityHistory.length > 0 ? (
-                    [...filteredQualityHistory]
-                      .sort(
-                        (a, b) =>
-                          new Date(b.date || 0) -
-                          new Date(a.date || 0)
-                      )
-                      .map((record, index) => (
+                  {paginatedQualityHistory.length > 0 ? (
+                    paginatedQualityHistory.map((record, index) => (
                       <tr key={`${record.orderId}-${index}`}>
                         <td>
                           {record.date !== "-"
@@ -2515,8 +3698,11 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                             className={
                               record.result === "Recheck"
                                 ? "qc-status qc-yellow-status"
-                                : record.result === "Passed" ||
-                                  record.result === "Passed (After Recheck)"
+                                : [
+                                    "Passed",
+                                    "Passed (After Recheck)",
+                                    "Passed (After Reject)"
+                                  ].includes(record.result)
                                 ? "qc-status qc-green-status"
                                 : "qc-status qc-red-status"
                             }
@@ -2549,21 +3735,68 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
                   ) : (
                     <tr>
                       <td colSpan="8" style={{ textAlign: "center" }}>
-                        No matching quality records found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
+                       No matching quality records found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
 
             </table>
 
+            <div className="qc-pending-pagination">
+
+              <span>
+                Showing{" "}
+                {filteredQualityHistory.length === 0
+                  ? 0
+                  : historyStartIndex + 1}
+                {" - "}
+                {Math.min(
+                  historyStartIndex + historyRowsPerPage,
+                  filteredQualityHistory.length
+                )}
+                {" of "}
+                {filteredQualityHistory.length} records
+              </span>
+
+              <div className="qc-pending-page-controls">
+
+                <button
+                  disabled={currentHistoryPage === 1}
+                  onClick={() =>
+                    setHistoryPage(currentHistoryPage - 1)
+                  }
+                >
+                  {"<"}
+                </button>
+
+                <span>
+                  {currentHistoryPage} / {totalHistoryPages}
+                </span>
+
+                <button
+                  disabled={currentHistoryPage >= totalHistoryPages}
+                  onClick={() =>
+                    setHistoryPage(currentHistoryPage + 1)
+                  }
+                >
+                  {">"}
+                </button>
+
+              </div>
+
+              </div>
+
             </div>
-        </>
+            </>
         )}
 
-        {/* =========================
-            REPORTS
-        ========================= */}
+      </>
+      )}
+
+      {/* =========================
+          REPORTS
+      ========================== */}
 
         {activePage === "reports" && (
         <>
@@ -2577,6 +3810,7 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
             </div>
 
             <div className="qc-profile">
+              {renderReportButton()}
 
                 <div className="qc-profile-circle">
                 Q
@@ -2946,6 +4180,142 @@ const filteredInspectionResults = inspectionResults.filter((result) => {
             </div>
 
         </>
+        )}
+
+        {activePage === "results" && selectedResult && (
+          <div
+            className="qc-result-modal-overlay"
+            onClick={() => setSelectedResult(null)}
+          >
+            <div
+              className="qc-result-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Inspection Details"
+              onClick={(e) => e.stopPropagation()}
+            >
+
+              <div className="qc-result-modal-header">
+                <h2>Inspection Details</h2>
+
+                <button
+                  className="qc-result-modal-x"
+                  onClick={() => setSelectedResult(null)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="qc-result-modal-order">
+                <h3>{selectedResult.orderId}</h3>
+
+                <span className={`qc-status ${
+                  selectedResult.result.startsWith("Passed")
+                    ? "qc-green-status"
+                    : selectedResult.result === "Recheck"
+                    ? "qc-yellow-status"
+                    : "qc-red-status"
+                }`}>
+                  {selectedResult.result}
+                </span>
+              </div>
+
+              <div className="qc-result-detail-grid">
+
+                <div>
+                  <label>Customer</label>
+                  <strong>{selectedResult.customer}</strong>
+                </div>
+
+                <div>
+                  <label>Inspected At</label>
+                  <strong>
+                    {!Number.isNaN(
+                      new Date(selectedResult.inspectedAt).getTime()
+                    )
+                      ? new Date(
+                          selectedResult.inspectedAt
+                        ).toLocaleString("en-GB")
+                      : "-"}
+                  </strong>
+                </div>
+
+                <div>
+                  <label>Inspected By</label>
+                  <strong>{selectedResult.inspector}</strong>
+                </div>
+
+                <div>
+                  <label>Total Quantity</label>
+                  <strong>{selectedResult.qty} units</strong>
+                </div>
+
+              </div>
+
+              <h3>Product Inspection</h3>
+
+              {selectedResult.productInspections.length > 0 ? (
+                selectedResult.productInspections.map((product, index) => (
+                  <div className="qc-result-product-card" key={index}>
+
+                    <div className="qc-result-product-heading">
+                      <strong>{product.productName}</strong>
+                      <span>Qty: {product.quantity}</span>
+                    </div>
+
+                    {[
+                      ["correctProduct", "Correct Product"],
+                      ["correctQuantity", "Correct Quantity"],
+                      ["productConditionGood", "Product Condition"],
+                      ["packagingGood", "Packaging Condition"],
+                      ["expiryDateValid", "Expiry Date"]
+                    ].map(([field, label]) => {
+                      const checked = product.checklist?.[field];
+
+                      return (
+                        <div className="qc-result-checklist-row" key={field}>
+                          <span>{label}</span>
+
+                          <strong style={{
+                            color: checked === true
+                              ? "#16A34A"
+                              : checked === false
+                              ? "#DC2626"
+                              : "#888888"
+                          }}>
+                            {checked === true
+                              ? "✓ Passed"
+                              : checked === false
+                              ? "✕ Failed"
+                              : "Not recorded"}
+                          </strong>
+                        </div>
+                      );
+                    })}
+
+                  </div>
+                ))
+              ) : (
+                <div className="qc-result-product-card">
+                  <strong>{selectedResult.product}</strong>
+                  <p>Checklist not recorded.</p>
+                </div>
+              )}
+
+              <h3>Remarks</h3>
+
+              <div className="qc-result-remarks">
+                {selectedResult.remarks}
+              </div>
+
+              <div className="qc-result-modal-footer">
+                <button onClick={() => setSelectedResult(null)}>
+                  Close
+                </button>
+              </div>
+
+            </div>
+          </div>
         )}
 
       </main>

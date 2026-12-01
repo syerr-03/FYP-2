@@ -1,3 +1,4 @@
+
 * {
   margin: 0;
   padding: 0;
@@ -7,44 +8,40 @@
 
 body {
   margin: 0;
-  background: #f7f7f8;
+  background: #FAF5F7;
 }
+
+/* LOGIN PAGE */
 
 .login-page {
   min-height: 100vh;
-
   display: flex;
   align-items: center;
   justify-content: center;
-
   padding: 30px;
+  background: #FAF5F7;
 }
+
+/* LOGIN CARD */
 
 .login-card {
   width: 100%;
   max-width: 950px;
   min-height: 540px;
-
   display: flex;
-
-  background: white;
-
+  background: #FFFFFF;
   border-radius: 22px;
   overflow: hidden;
-
-  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 18px 45px rgba(41, 9, 22, 0.12);
 }
 
 /* LEFT SIDE */
 
 .login-left {
   width: 50%;
-
-  background: #d63384;
-  color: white;
-
+  background: #290916;
+  color: #FFFFFF;
   padding: 70px 55px;
-
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -53,17 +50,20 @@ body {
 .login-left h1 {
   font-size: 38px;
   margin-bottom: 8px;
+  color: #FFFFFF;
 }
 
 .login-left h2 {
   font-size: 28px;
   font-weight: 500;
   margin-bottom: 30px;
+  color: #F0D5E1;
 }
 
 .login-left p {
   font-size: 16px;
   line-height: 1.8;
+  color: #EBD5DF;
   opacity: 0.95;
 }
 
@@ -71,89 +71,94 @@ body {
 
 .login-right {
   width: 50%;
-
   padding: 70px 55px;
-
   display: flex;
   flex-direction: column;
   justify-content: center;
+  background: #FFFFFF;
 }
 
 .login-right h2 {
   font-size: 30px;
-  color: #1f2937;
+  color: #39212E;
   margin-bottom: 8px;
 }
 
 .subtitle {
-  color: #777;
+  color: #806D77;
   margin-bottom: 30px;
 }
+
+/* LABEL */
 
 label {
   font-size: 14px;
   font-weight: 600;
-
-  color: #333;
-
+  color: #39212E;
   margin-bottom: 8px;
 }
+
+/* INPUT */
 
 input {
   width: 100%;
   padding: 14px 15px;
-
-  border: 1px solid #dcdcdc;
+  border: 1px solid #E5D5DD;
   border-radius: 9px;
-
   margin-bottom: 20px;
-
   font-size: 14px;
-
+  color: #39212E;
+  background: #F4EAF0;
   outline: none;
+  transition: 0.2s;
 }
 
 input:focus {
-  border-color: #d63384;
-  box-shadow: 0 0 0 3px rgba(214, 51, 132, 0.12);
+  border-color: #91677C;
+  box-shadow: 0 0 0 3px rgba(145, 103, 124, 0.15);
 }
+
+/* BUTTON */
 
 button {
   width: 100%;
-
   padding: 14px;
-
   border: none;
   border-radius: 9px;
-
-  background: #d63384;
-  color: white;
-
+  background: #75465D;
+  color: #FFFFFF;
   font-size: 16px;
   font-weight: 600;
-
   cursor: pointer;
-
   transition: 0.2s;
 }
 
 button:hover {
-  background: #b92b70;
+  background: #5B3045;
 }
+
+/* FOOTER */
 
 .footer {
   margin-top: 28px;
-
   text-align: center;
-
   font-size: 12px;
-  color: #999;
+  color: #9B8993;
+}
+
+/* LOGIN MESSAGE */
+
+.login-message {
+  margin-top: 18px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #75465D;
 }
 
 /* RESPONSIVE */
 
 @media (max-width: 768px) {
-
   .login-card {
     flex-direction: column;
   }
@@ -172,11 +177,446 @@ button:hover {
   }
 }
 
-.login-message {
-  margin-top: 18px;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 600;
-  color: #d63384;
+@media (max-width: 480px) {
+  .login-page {
+    padding: 15px;
+  }
+
+  .login-left,
+  .login-right {
+    padding: 35px 25px;
+  }
+
+  .login-left h1 {
+    font-size: 30px;
+  }
+
+  .login-right h2 {
+    font-size: 26px;
+  }
 }
 
+/* KASYTRACK 360 LOGIN DESIGN */
+
+.login-page {
+  background: #F7F0F4;
+}
+
+.login-card {
+  max-width: 1000px;
+  min-height: 550px;
+  border-radius: 18px;
+}
+
+.login-left {
+  padding: 40px 45px;
+  justify-content: space-between;
+}
+
+.login-brand {
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: #FFFFFF;
+}
+
+.login-intro h1 {
+  font-size: 35px;
+  line-height: 1.3;
+  margin-bottom: 8px;
+}
+
+.login-intro h2 {
+  font-size: 23px;
+  font-weight: 400;
+  margin-bottom: 24px;
+  color: #DCC0CF;
+}
+
+.login-divider {
+  width: 45px;
+  height: 3px;
+  background: #91677C;
+  margin-bottom: 24px;
+}
+
+.login-intro p {
+  font-size: 15px;
+  line-height: 1.8;
+  color: #DCC0CF;
+}
+
+.login-copyright {
+  font-size: 12px;
+  color: #B58DA2;
+}
+
+.login-right {
+  padding: 50px 55px;
+}
+
+.login-right h2 {
+  font-size: 32px;
+}
+
+.login-right .subtitle {
+  font-size: 14px;
+  margin-bottom: 35px;
+}
+
+.login-right label {
+  display: block;
+}
+
+.login-right input {
+  height: 48px;
+  background: #FAF7F9;
+  border: 1px solid #E5D5DD;
+  border-radius: 8px;
+  margin-bottom: 22px;
+}
+
+.login-right button {
+  height: 48px;
+  border-radius: 8px;
+  background: #75465D;
+}
+
+.login-right button:hover {
+  background: #5B3045;
+}
+
+.login-right .footer {
+  font-size: 12px;
+  margin-top: 25px;
+  color: #9B8993;
+}
+
+@media (max-width: 768px) {
+  .login-left,
+  .login-right {
+    padding: 35px;
+  }
+
+  .login-intro {
+    margin: 40px 0;
+  }
+
+  .login-intro h1 {
+    font-size: 30px;
+  }
+}
+
+.login-page {
+  flex-direction: column;
+  gap: 25px;
+}
+
+.login-brand {
+  font-size: 38px;
+  font-weight: 700;
+  color: #290916;
+  text-align: center;
+  letter-spacing: -0.5px;
+}
+
+.login-left {
+  position: relative;
+  justify-content: center;
+}
+
+.login-copyright {
+  position: absolute;
+  bottom: 40px;
+  left: 45px;
+}
+
+/* KASYTRACK 360 - NEW LOGIN DESIGN */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 30px;
+  background-color: #F5F1F3;
+  background-image:
+    radial-gradient(#E5DCE1 0.7px, transparent 0.7px);
+  background-size: 22px 22px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 960px;
+  min-height: 540px;
+  display: flex;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 15px 35px rgba(41, 9, 22, 0.12);
+}
+
+/* LEFT PANEL */
+
+.login-left {
+  position: relative;
+  width: 42%;
+  padding: 35px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+
+  background-color: #290916;
+
+  background-image:
+    linear-gradient(
+      135deg,
+      rgba(255,255,255,0.025) 25%,
+      transparent 25%
+    ),
+    linear-gradient(
+      225deg,
+      rgba(255,255,255,0.025) 25%,
+      transparent 25%
+    );
+
+  background-size: 48px 48px;
+}
+
+.login-decoration {
+  position: absolute;
+  width: 280px;
+  height: 280px;
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.login-decoration::before,
+.login-decoration::after {
+  content: "";
+  position: absolute;
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 50%;
+}
+
+.login-decoration::before {
+  inset: 45px;
+}
+
+.login-decoration::after {
+  inset: -45px;
+}
+
+.login-identity {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+}
+
+.login-logo {
+  width: 72px;
+  height: 72px;
+  margin: 0 auto 24px;
+  border-radius: 18px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+}
+
+.login-identity h1 {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.8px;
+  white-space: nowrap;
+  color: #FFFFFF;
+  margin: 0;
+}
+
+.login-identity h1 span {
+  color: #D2B5C4;
+}
+
+.login-brand-line {
+  width: 38px;
+  height: 2px;
+  margin: 20px auto 0;
+  background: #91677C;
+}
+
+/* RIGHT PANEL */
+
+.login-right {
+  width: 58%;
+  padding: 55px;
+  background: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.login-right h2 {
+  font-size: 29px;
+  margin-bottom: 28px;
+  color: #39212E;
+}
+
+/* ROLE SELECTION */
+
+.login-role-tabs {
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  background: #F4EDF1;
+  border: 1px solid #E5D5DD;
+  border-radius: 12px;
+  margin-bottom: 28px;
+}
+
+.login-right .login-role-tab {
+  flex: 1;
+  width: auto;
+  height: 40px;
+  padding: 8px;
+  background: transparent;
+  color: #806D77;
+  font-size: 14px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.login-right .login-role-tab.active {
+  background: #FFFFFF;
+  color: #482335;
+  font-weight: 600;
+  border-color: #E5D5DD;
+  box-shadow: 0 2px 5px rgba(41,9,22,0.05);
+}
+
+.login-right .login-role-tab:hover {
+  background: #FFFFFF;
+}
+
+/* LOGIN INPUTS */
+
+.login-right label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 9px;
+}
+
+.login-right input {
+  height: 48px;
+  border: 1px solid #D9CBD3;
+  border-radius: 10px;
+  background: #FAF8FA;
+  font-size: 14px;
+  margin-bottom: 20px;
+}
+
+.login-right input::placeholder {
+  color: #A695A0;
+}
+
+.login-right input:-webkit-autofill {
+  -webkit-box-shadow:
+    0 0 0 1000px #FAF8FA inset;
+  -webkit-text-fill-color: #39212E;
+}
+
+/* PASSWORD */
+
+.login-password-wrapper {
+  position: relative;
+}
+
+.login-password-wrapper input {
+  padding-right: 45px;
+}
+
+.login-right .login-password-toggle {
+  position: absolute;
+  top: 0;
+  right: 5px;
+  width: 40px;
+  height: 48px;
+  padding: 0;
+  background: transparent;
+  color: #9B8993;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-right .login-password-toggle:hover {
+  background: transparent;
+  color: #482335;
+}
+
+/* LOGIN BUTTON */
+
+.login-right .login-submit {
+  height: 48px;
+  border-radius: 10px;
+  background: #63364A;
+  font-size: 15px;
+}
+
+.login-submit span {
+  margin-left: 8px;
+  font-size: 18px;
+}
+
+.login-right .login-submit:hover {
+  background: #482335;
+}
+
+.login-right .footer {
+  margin-top: 28px;
+  font-size: 12px;
+  color: #9B8993;
+}
+
+/* RESPONSIVE */
+
+@media (max-width: 768px) {
+  .login-card {
+    flex-direction: column;
+  }
+
+  .login-left,
+  .login-right {
+    width: 100%;
+  }
+
+  .login-left {
+    min-height: 240px;
+  }
+
+  .login-right {
+    padding: 35px;
+  }
+}
+
+.login-right h2 {
+  text-align: center;
+  width: 100%;
+}
+
+.login-right label {
+  font-weight: 600;
+}
+
+.login-right .login-role-tab {
+  color: #5B3045;
+}
+
+.login-right .login-role-tab.active {
+  font-weight: 700;
+}

@@ -152,7 +152,7 @@ function ManageDashboard({ onLogout }) {
         <div>
 
           <h2 className="management-brand">
-            OrderAI
+            KasyTrack 360
           </h2>
 
           <nav>
