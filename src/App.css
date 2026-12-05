@@ -620,3 +620,33 @@ button:hover {
 .login-right .login-role-tab.active {
   font-weight: 700;
 }
+
+/* GRID BACKGROUND */
+
+.login-page {
+  background-color: #F5EFF3;
+
+  background-image:
+    linear-gradient(
+      rgba(145, 103, 124, 0.13) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      rgba(145, 103, 124, 0.13) 1px,
+      transparent 1px
+    );
+
+  background-size: 30px 30px;
+}
+
+/* FLOATING LOGIN CARD */
+
+.login-card {
+  max-width: 1050px;
+  min-height: 600px;
+
+  box-shadow:
+    0 35px 80px rgba(41, 9, 22, 0.40),
+    0 15px 35px rgba(41, 9, 22, 0.22);
+}
