@@ -82,13 +82,15 @@ def verify_api_token():
     if user.get("Status") != "Active":
         return jsonify({"error": "Access denied"}), 403
 
-        allowed_roles = ["admin"]
+    allowed_roles = ["admin"]
 
     if request.path == "/inventory":
         allowed_roles = ["admin", "operator"]
 
     if str(user.get("Role", "")).strip().lower() not in allowed_roles:
         return jsonify({"error": "Access denied"}), 403
+
+    return None
 
 # =========================
 # GET FIREBASE MONTHLY SALES
