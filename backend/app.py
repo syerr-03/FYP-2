@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 import firebase_admin
-from firebase_admin import firestore
+from firebase_admin import firestore, auth
 
 import pandas as pd
 import numpy as np
@@ -50,6 +50,45 @@ if not firebase_admin._apps:
     firebase_admin.initialize_app()
 
 firebase_db = firestore.client()
+
+
+# =========================
+# API AUTHENTICATION
+# =========================
+
+@app.before_request
+def verify_api_token():
+    if request.method == "OPTIONS" or request.path == "/":
+        return None
+
+    authorization = request.headers.get("Authorization", "")
+
+    if not authorization.startswith("Bearer "):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    token = authorization.split(" ", 1)[1]
+
+    try:
+        decoded_token = auth.verify_id_token(token)
+    except Exception:
+        return jsonify({"error": "Invalid token"}), 401
+
+    user_doc = firebase_db.collection("users").document(
+        decoded_token["uid"]
+    ).get()
+
+    user = user_doc.to_dict() if user_doc.exists else {}
+
+    if user.get("Status") != "Active":
+        return jsonify({"error": "Access denied"}), 403
+
+    allowed_roles = ["Admin"]
+
+    if request.path == "/inventory":
+        allowed_roles = ["Admin", "Operator"]
+
+    if user.get("Role") not in allowed_roles:
+        return jsonify({"error": "Access denied"}), 403
 
 # =========================
 # GET FIREBASE MONTHLY SALES

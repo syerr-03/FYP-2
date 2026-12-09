@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
 import { db } from "./firebase";
+import { apiFetch } from "./api";
 import {
   doc,
   setDoc,
@@ -613,7 +614,7 @@ const importInventoryFromMaster = async () => {
 
 const syncInventoryToFirebase = async () => {
   try {
-    const response = await fetch("http://127.0.0.1:5000/inventory");
+    const response = await apiFetch("/inventory");
     const result = await response.json();
 
     const inventoryData = result.data || result;

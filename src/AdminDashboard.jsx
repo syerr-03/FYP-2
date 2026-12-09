@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { db } from "./firebase";
+import { apiFetch } from "./api";
 import {
   collection,
   onSnapshot,
@@ -526,9 +527,7 @@ useEffect(() => {
   useEffect(() => {
     setForecastLoading(true);
 
-    fetch(
-      `http://127.0.0.1:5000/predict-demand?months=${forecastMonths}`
-    )
+    apiFetch(`/predict-demand?months=${forecastMonths}`)
       .then((response) => response.json())
       .then((result) => {
         setForecastData(result.data || []);
@@ -1071,9 +1070,9 @@ useEffect(() => {
 useEffect(() => {
   const fetchCustomerSegmentation = async () => {
     try {
-      const response = await fetch(
-        "http://127.0.0.1:5000/customer-segmentation"
-      );
+      const response = await 
+      
+      apiFetch("/customer-segmentation")
 
       if (!response.ok) {
         throw new Error("Failed to fetch customer segmentation");
@@ -1138,9 +1137,9 @@ useEffect(() => {
     setAnomalyError("");
 
     try {
-      const response = await fetch(
-        "http://127.0.0.1:5000/anomaly-detection-v2"
-      );
+      const response = await 
+      
+      apiFetch("/anomaly-detection-v2")
 
       if (!response.ok) {
         throw new Error("Failed to fetch anomaly detection results");
