@@ -14,6 +14,7 @@ import {
   } from "recharts";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
+import { recordStockHistory } from "./stockHistory";
 import "./AdminDashboard.css";
 
 function AdminDashboard({ onLogout }) {
@@ -109,7 +110,8 @@ const [productSaving, setProductSaving] = useState(false);
     (p) => p.id === viewProductId
   );
 
-  const addProduct = async () => {
+
+const addProduct = async () => {
   if (productSaving) return;
 
   const code = newProduct.Product_Code.trim().toUpperCase();
@@ -174,6 +176,19 @@ const [productSaving, setProductSaving] = useState(false);
         Is_Deleted: false,
         Last_Updated: serverTimestamp(),
       });
+
+      // RECORD INITIAL STOCK HISTORY
+      recordStockHistory(
+        transaction,
+        {
+          Product_Code: code,
+          Product_Name: name,
+        },
+        0,
+        current,
+        "Initial Stock",
+        "admin001"
+      );
     });
 
     setShowAddProduct(false);
@@ -199,6 +214,7 @@ const [productSaving, setProductSaving] = useState(false);
     setProductSaving(false);
   }
 };
+
 
   const deleteProduct = async () => {
   if (!viewedProduct || stockSaving) return;
@@ -270,54 +286,68 @@ const [productSaving, setProductSaving] = useState(false);
   }
 };
 
+ 
   const saveStock = async () => {
     const newStock = Number(stockInput);
 
-  if (
-    stockInput.trim() === "" ||
-    !Number.isSafeInteger(newStock) ||
-    newStock < 0
-  ) {
-    alert("Please enter a valid stock quantity.");
-    return;
-  }
+    if (
+      stockInput.trim() === "" ||
+      !Number.isSafeInteger(newStock) ||
+      newStock < 0
+    ) {
+      alert("Please enter a valid stock quantity.");
+      return;
+    }
 
-  setStockSaving(true);
+    setStockSaving(true);
 
-  try {
-    const productRef = doc(db, "inventory", viewProductId);
+    try {
+      const productRef = doc(db, "inventory", viewProductId);
 
-    await runTransaction(db, async (transaction) => {
-      const snapshot = await transaction.get(productRef);
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(productRef);
 
-      if (!snapshot.exists() || snapshot.data().Is_Deleted) {
-        throw new Error("Product not found.");
-      }
+        if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+          throw new Error("Product not found.");
+        }
 
-      const reserved = Number(
-        snapshot.data().Reserved_Stock || 0
-      );
+        const product = snapshot.data();
+        const previousStock = Number(product.Current_Stock || 0);
+        const reserved = Number(product.Reserved_Stock || 0);
 
-      if (newStock < reserved) {
-        throw new Error(
-          "Current stock cannot be less than reserved stock."
-        );
-      }
+        if (newStock < reserved) {
+          throw new Error(
+            "Current stock cannot be less than reserved stock."
+          );
+        }
 
-      transaction.update(productRef, {
-        Current_Stock: newStock,
-        Available_Stock: newStock - reserved,
-        Last_Updated: serverTimestamp(),
+        transaction.update(productRef, {
+          Current_Stock: newStock,
+          Available_Stock: newStock - reserved,
+          Last_Updated: serverTimestamp(),
+        });
+
+        // RECORD STOCK HISTORY
+        if (newStock !== previousStock) {
+          recordStockHistory(
+            transaction,
+            product,
+            previousStock,
+            newStock,
+            "Stock Adjustment",
+            "admin001"
+          );
+        }
       });
-    });
 
-    setEditStock(false);
-  } catch (error) {
-    alert(error.message);
-  } finally {
-    setStockSaving(false);
-  }
-};
+      setEditStock(false);
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setStockSaving(false);
+    }
+  };
+
   
   const [showAllStockPredictions, setShowAllStockPredictions] = useState(false);
   useEffect(() => {
@@ -3271,9 +3301,6 @@ return (
             <div className="topbar">
             <div>
                 <h1>Operational Risk</h1>
-                <p>
-                Monitor and review operational risks detected in the system
-                </p>
             </div>
 
             <div className="admin-profile">
@@ -3571,7 +3598,6 @@ return (
                 <h3>Risk Monitoring</h3>
 
                 <p className="risk-subtitle">
-                    View risk level, type and affected orders
                 </p>
                 </div>
 

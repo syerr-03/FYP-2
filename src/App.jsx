@@ -2,7 +2,8 @@ import { useState } from "react";
 import "./App.css";
 
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { auth } from "./firebase";
+import { auth, db } from "./firebase";
+import { doc, getDoc } from "firebase/firestore";
 
 import AdminDashboard from "./AdminDashboard";
 import OperatorDashboard from "./OperatorDashboard";
@@ -31,7 +32,8 @@ function App() {
 
   // LOGIN
   const handleLogin = async () => {
-    const email = roleEmails[userId.trim()];
+    const enteredUserId = userId.trim();
+    const email = roleEmails[enteredUserId];
 
     if (!email) {
       setMessage("Invalid User ID or Password");
@@ -39,15 +41,73 @@ function App() {
     }
 
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      // Verify email and password
+      const userCredential = await signInWithEmailAndPassword(
+        auth,
+        email,
+        password
+      );
 
-      const selectedRole = userId.trim().replace("001", "");
+      const uid = userCredential.user.uid;
 
-      setRole(selectedRole);
+      // Retrieve user information from Firestore
+      const userRef = doc(db, "users", uid);
+      const userSnap = await getDoc(userRef);
+
+      if (!userSnap.exists()) {
+        await signOut(auth);
+        setMessage("User account not found.");
+        return;
+      }
+
+      const userData = userSnap.data();
+
+      // Verify User ID and email
+      if (
+        userData.User_ID !== enteredUserId ||
+        userData.Email !== userCredential.user.email
+      ) {
+        await signOut(auth);
+        setMessage("Invalid user account.");
+        return;
+      }
+
+      // Verify account status
+      if (userData.Status !== "Active") {
+        await signOut(auth);
+        setMessage("Your account is inactive.");
+        return;
+      }
+
+      // Verify user role
+      const validRoles = ["admin", "operator", "qc"];
+
+      if (
+        !validRoles.includes(userData.Role) ||
+        userData.Role !== enteredUserId.replace("001", "")
+      ) {
+        await signOut(auth);
+        setMessage("Invalid user role.");
+        return;
+      }
+
+      // Navigate to the correct dashboard
+      setRole(userData.Role);
+      setSelectedRole(userData.Role);
       setMessage("");
+
     } catch (error) {
       console.error("Login error:", error);
-      setMessage("Invalid User ID or Password");
+
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+
+      if (error.code === "permission-denied") {
+        setMessage("Unable to access user profile.");
+      } else {
+        setMessage("Invalid User ID or Password");
+      }
     }
   };
 

@@ -19,6 +19,8 @@ import {
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 
+import { recordStockHistory } from "./stockHistory";
+
 import "./OperatorDashboard.css";
 
 function OperatorDashboard({ onLogout }) {
@@ -790,137 +792,218 @@ const handleSendBackToQC = async (order) => {
   }
 };
 
+
+
 const handleDeliveryStatus = async (order, newStatus) => {
   try {
     const orderRef = doc(db, "orders", order.Order_ID);
     const updatedAt = new Date().toISOString();
 
     const statusChanged = await runTransaction(db, async (transaction) => {
-    const orderSnapshot = await transaction.get(orderRef);
+      const orderSnapshot = await transaction.get(orderRef);
 
-    if (!orderSnapshot.exists()) {
-      throw new Error("Order not found.");
-    }
-
-    const latestOrder = orderSnapshot.data();
-
-    if (latestOrder.Delivery_Status === newStatus) {
-      return false;
-    }
-
-  if (
-    newStatus === "Delivered" &&
-    latestOrder.Delivery_Status !== "Delivered" &&
-    !latestOrder.Delivered_At
-  ) {
-    const requiredStock = new Map();
-
-    const normalize = (value) =>
-      String(value || "").trim().toUpperCase();
-
-    const orderItems = latestOrder.items?.length
-      ? latestOrder.items
-      : [latestOrder];
-
-    for (const item of orderItems) {
-      const code = normalize(item.Product_Code);
-      const name = normalize(item.Product_Name);
-      const qty = Number(item.Quantity || 0);
-
-      const inventoryItem =
-        inventoryData.find(
-          (stock) => code && normalize(stock.Product_Code) === code
-        ) ||
-        inventoryData.find(
-          (stock) => name && normalize(stock.Product_Name) === name
-        );
-
-      if (!inventoryItem) {
-        throw new Error("Inventory product not found.");
+      if (!orderSnapshot.exists()) {
+        throw new Error("Order not found.");
       }
 
-      if (!Number.isSafeInteger(qty) || qty <= 0) {
-        throw new Error("Invalid quantity.");
+      const latestOrder = orderSnapshot.data();
+
+      if (latestOrder.Delivery_Status === newStatus) {
+        return false;
       }
 
-      requiredStock.set(
-        inventoryItem.id,
-        (requiredStock.get(inventoryItem.id) || 0) + qty
-      );
-    }
-
-    const stockUpdates = [];
-
-    for (const [productId, qty] of requiredStock) {
-      const productRef = doc(db, "inventory", productId);
-      const snapshot = await transaction.get(productRef);
-
-      if (!snapshot.exists() || snapshot.data().Is_Deleted) {
-        throw new Error("Product no longer exists.");
+      // PREVENT CHANGES TO CLOSED ORDERS
+      if (
+        ["Canceled", "Cancelled", "Returned"].includes(
+          latestOrder.Delivery_Status
+        )
+      ) {
+        throw new Error("This delivery is already closed.");
       }
 
-      const data = snapshot.data();
-      const current = Number(data.Current_Stock || 0);
-      const reserved = Number(data.Reserved_Stock || 0);
-
-      if (current < qty || reserved < qty) {
-        throw new Error("Insufficient reserved stock.");
+      if (
+        (latestOrder.Delivered_At ||
+          latestOrder.Delivery_Status === "Delivered") &&
+        newStatus !== "Returned"
+      ) {
+        throw new Error("Delivered orders cannot be canceled or reopened.");
       }
 
-      stockUpdates.push({
-        productRef,
-        updates: {
-          Current_Stock: current - qty,
-          Reserved_Stock: reserved - qty,
-          Available_Stock: current - reserved,
-          Last_Updated: updatedAt,
-        },
-      });
-    }
+      const isStockOut =
+        newStatus === "Delivered" &&
+        !latestOrder.Delivered_At;
 
-    for (const stock of stockUpdates) {
-      transaction.update(stock.productRef, stock.updates);
-    }
-  }
+      const isCanceled = newStatus === "Canceled";
 
+      // VALIDATE STOCK RESERVATION
+      if (
+        (isStockOut || isCanceled) &&
+        latestOrder.Stock_Status !== "Reserved"
+      ) {
+        throw new Error("Order has no active stock reservation.");
+      }
+
+      // CONFIRM CANCELED ITEMS ARE BACK IN INVENTORY
+      if (isStockOut || isCanceled) {
+        const requiredStock = new Map();
+
+        const normalize = (value) =>
+          String(value || "").trim().toUpperCase();
+
+        const orderItems = latestOrder.items?.length
+          ? latestOrder.items
+          : [latestOrder];
+
+        for (const item of orderItems) {
+          const code = normalize(item.Product_Code);
+          const name = normalize(item.Product_Name);
+          const qty = Number(item.Quantity || 0);
+
+          const inventoryItem =
+            inventoryData.find(
+              (stock) => code && normalize(stock.Product_Code) === code
+            ) ||
+            inventoryData.find(
+              (stock) => name && normalize(stock.Product_Name) === name
+            );
+
+          if (!inventoryItem) {
+            throw new Error("Inventory product not found.");
+          }
+
+          if (!Number.isSafeInteger(qty) || qty <= 0) {
+            throw new Error("Invalid quantity.");
+          }
+
+          requiredStock.set(
+            inventoryItem.id,
+            (requiredStock.get(inventoryItem.id) || 0) + qty
+          );
+        }
+
+        const stockUpdates = [];
+
+        for (const [productId, qty] of requiredStock) {
+          const productRef = doc(db, "inventory", productId);
+          const snapshot = await transaction.get(productRef);
+
+          if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+            throw new Error("Product no longer exists.");
+          }
+
+          const data = snapshot.data();
+
+          const current = Number(data.Current_Stock || 0);
+          const reserved = Number(data.Reserved_Stock || 0);
+
+          if (current < reserved || reserved < qty) {
+            throw new Error("Insufficient reserved stock.");
+          }
+
+          // DELIVERED: DEDUCT STOCK
+          // CANCELED: KEEP CURRENT STOCK
+          const newCurrentStock = isStockOut
+            ? current - qty
+            : current;
+
+          const newReservedStock = reserved - qty;
+
+          const newAvailableStock =
+            newCurrentStock - newReservedStock;
+
+          stockUpdates.push({
+            productRef,
+            product: data,
+            previousStock: current,
+            newStock: newCurrentStock,
+            updates: {
+              Current_Stock: newCurrentStock,
+              Reserved_Stock: newReservedStock,
+              Available_Stock: newAvailableStock,
+              Last_Updated: updatedAt,
+            },
+          });
+        }
+
+        for (const stock of stockUpdates) {
+          transaction.update(stock.productRef, stock.updates);
+
+          // RECORD STOCK OUT HISTORY
+          if (isStockOut) {
+            recordStockHistory(
+              transaction,
+              stock.product,
+              stock.previousStock,
+              stock.newStock,
+              "Stock Out",
+              "operator001"
+            );
+          }
+        }
+      }
+
+      // UPDATE ORDER STATUS
       transaction.update(orderRef, {
-      Delivery_Status: newStatus,
-      Delivery_Updated_At: updatedAt,
-      ...(newStatus === "Delivered" && !latestOrder.Delivered_At
-        ? { Delivered_At: updatedAt }
-        : {}),
+        Delivery_Status: newStatus,
+        Delivery_Updated_At: updatedAt,
+
+        ...(isStockOut
+          ? {
+              Delivered_At: updatedAt,
+              Stock_Status: "Deducted",
+            }
+          : {}),
+
+        ...(isCanceled
+          ? {
+              Stock_Status: "Released",
+              Stock_Released_At: updatedAt,
+            }
+          : {}),
+
+        ...(newStatus === "Returned" &&
+        !latestOrder.Return_QC_Status
+          ? {
+              Return_QC_Status: "Pending",
+              Return_Requested_At: updatedAt,
+              Return_QC_Viewed: false,
+            }
+          : {}),
+      });
+
+      // RECORD DELIVERY ISSUES
+      if (
+        [
+          "Delivery Delayed",
+          "Not Received",
+          "Returned",
+          "Canceled",
+        ].includes(newStatus)
+      ) {
+        const issueRef = doc(collection(db, "delivery_issues"));
+
+        transaction.set(issueRef, {
+          Order_ID: order.Order_ID,
+          Customer_Name: latestOrder.Customer_Name || "-",
+          items: latestOrder.items || [],
+          Delivery_Issue_Type: newStatus,
+          Delivery_Issue_At: updatedAt,
+          Source: "Operator",
+        });
+      }
+
+      return true;
     });
 
-    if (
-      [
-        "Delivery Delayed",
-        "Not Received",
-        "Returned",
-        "Canceled",
-      ].includes(newStatus)
-    ) {
-      const issueRef = doc(collection(db, "delivery_issues"));
-
-      transaction.set(issueRef, {
-        Order_ID: order.Order_ID,
-        Customer_Name: latestOrder.Customer_Name || "-",
-        items: latestOrder.items || [],
-        Delivery_Issue_Type: newStatus,
-        Delivery_Issue_At: updatedAt,
-        Source: "Operator",
-      });
-    }
-
-    return true;
-  });
-
-  if (!statusChanged) return;
+    if (!statusChanged) return;
 
   } catch (error) {
     console.error("Error updating delivery status:", error);
-    alert("Failed to update delivery status.");
+    alert(error.message || "Failed to update delivery status.");
   }
-}; 
+};
+
+
 
 const totalProducts = inventoryData.length;
 
@@ -1107,6 +1190,7 @@ const rejectedByQCCount = processingOrders.filter(
   (order) => order.Order_Status === "Rejected by QC"
 ).length;
 
+
 const handleAddStock = async () => {
   if (!selectedStockItem) return;
 
@@ -1118,42 +1202,53 @@ const handleAddStock = async () => {
   }
 
   try {
-   const productRef = doc(
-  db, "inventory", selectedStockItem.id
-);
+    const productRef = doc(
+      db, "inventory", selectedStockItem.id
+    );
 
-const updatedProduct = await runTransaction(
-  db,
-  async (transaction) => {
-    const snapshot = await transaction.get(productRef);
+    const updatedProduct = await runTransaction(
+      db,
+      async (transaction) => {
+        const snapshot = await transaction.get(productRef);
 
-    if (!snapshot.exists() || snapshot.data().Is_Deleted) {
-      throw new Error("Product no longer exists.");
-    }
+        if (!snapshot.exists() || snapshot.data().Is_Deleted) {
+          throw new Error("Product no longer exists.");
+        }
 
-    const data = snapshot.data();
+        const data = snapshot.data();
 
-    const newCurrentStock =
-      Number(data.Current_Stock || 0) + qtyToAdd;
+        const newCurrentStock =
+          Number(data.Current_Stock || 0) + qtyToAdd;
 
-    const newAvailableStock =
-      newCurrentStock - Number(data.Reserved_Stock || 0);
+        const newAvailableStock =
+          newCurrentStock - Number(data.Reserved_Stock || 0);
 
-    const updates = {
-      Current_Stock: newCurrentStock,
-      Available_Stock: newAvailableStock,
-      Last_Updated: new Date().toISOString(),
-    };
+        const updates = {
+          Current_Stock: newCurrentStock,
+          Available_Stock: newAvailableStock,
+          Last_Updated: new Date().toISOString(),
+        };
 
-    transaction.update(productRef, updates);
+        transaction.update(productRef, updates);
 
-    return {
-      ...data,
-      ...updates,
-      id: snapshot.id,
-    };
-  }
-);
+        // RECORD STOCK HISTORY
+        recordStockHistory(
+          transaction,
+          data,
+          Number(data.Current_Stock || 0),
+          newCurrentStock,
+          "Stock In",
+          "operator001"
+        );
+
+        return {
+          ...data,
+          ...updates,
+          id: snapshot.id,
+        };
+      }
+    );
+
 
     const latestInventory = inventoryData.map((item) =>
       item.id === updatedProduct.id

@@ -10,7 +10,10 @@ import {
   onSnapshot,
   addDoc,
   setDoc,
+  runTransaction,
+  serverTimestamp,
 } from "firebase/firestore";
+import { recordStockHistory } from "./stockHistory";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 
@@ -30,10 +33,17 @@ function QCDashboard({ onLogout }) {
   const inspectionFormRef = useRef(null);
   const [inspectionStatuses, setInspectionStatuses] = useState({});
   const [qcOrders, setQcOrders] = useState([]);
+  const [inspectionMode, setInspectionMode] = useState("normal");
+  const [returnOrders, setReturnOrders] = useState([]);
+  const [selectedReturnInspection, setSelectedReturnInspection] = useState(null);
+  const [returnInspectionItems, setReturnInspectionItems] = useState([]);
+  const [returnRemarks, setReturnRemarks] = useState("");
+  const [isSavingReturn, setIsSavingReturn] = useState(false);
   const [pendingSearch, setPendingSearch] = useState("");
   const [pendingPage, setPendingPage] = useState(1);
   const pendingRowsPerPage = 5;
   const [resultSearch, setResultSearch] = useState("");
+  const [resultMode, setResultMode] = useState("normal");
   const [resultPage, setResultPage] = useState(1);
   const resultRowsPerPage = 5;
   const [resultStatusFilter, setResultStatusFilter] = useState("All");
@@ -227,25 +237,35 @@ const rejectedProducts = Object.values(
 ).filter((item) => item.result === "Rejected");
 
 
+
 useEffect(() => {
   const unsubscribe = onSnapshot(
     collection(db, "orders"),
 
     (querySnapshot) => {
-      const orders = querySnapshot.docs
-        .map((document) => ({
-          id: document.id,
-          ...document.data(),
-        }))
-        .filter(
-          (order) =>
-            order.Order_Status === "Waiting QC" &&
-            ["Pending", "Inspecting", "Recheck"].includes(
-              order.QC_Status
-            )
-        );
+      const allOrders = querySnapshot.docs.map((document) => ({
+        id: document.id,
+        ...document.data(),
+      }));
+
+      const orders = allOrders.filter(
+        (order) =>
+          order.Order_Status === "Waiting QC" &&
+          ["Pending", "Inspecting", "Recheck"].includes(
+            order.QC_Status
+          )
+      );
+
+      const returnedOrders = allOrders.filter(
+        (order) =>
+          order.Delivery_Status === "Returned" &&
+          ["Pending", "Inspecting"].includes(
+            order.Return_QC_Status
+          )
+      );
 
       setQcOrders(orders);
+      setReturnOrders(returnedOrders);
     },
 
     (error) => {
@@ -278,10 +298,15 @@ useEffect(() => {
           ),
 
           result: record.QC_Result || "-",
+          inspectionType: record.Inspection_Type || "Normal",
+          returnItems: record.Return_QC_Items || [],
+          returnRemarks: record.Return_QC_Remarks || "",
           inspectedAt: record.QC_Inspected_At || "-",
           inspector: record.Inspector || "-",
           items: record.items || [],
           productInspections: record.QC_Product_Inspections || [],
+          returnItems: record.Return_QC_Items || [],
+          returnRemarks: record.Return_QC_Remarks || "",
           rejectedProducts: record.QC_Rejected_Products || [],
 
           remarks:
@@ -315,8 +340,20 @@ useEffect(() => {
         const record = document.data();
         const result = record.QC_Result || "-";
 
+        const returnItems = record.Return_QC_Items || [];
+
+        const damagedQuantity = returnItems.reduce(
+          (total, item) =>
+            total + Number(item.Damaged_Quantity || 0),
+          0
+        );
+
         const qualityIssue =
-          result === "Rejected" || result === "Recheck"
+          result === "Return Completed"
+            ? damagedQuantity > 0
+              ? `Damaged Return (${damagedQuantity} units)`
+              : "Returned in Good Condition"
+            : result === "Rejected" || result === "Recheck"
             ? record.QC_Reject_Note || "-"
             : result === "Passed"
             ? "No Issue"
@@ -328,6 +365,10 @@ useEffect(() => {
           orderId: record.Order_ID || "-",
           rejectedProducts: record.QC_Rejected_Products || [],
           productInspections: record.QC_Product_Inspections || [],
+          inspectionType: record.Inspection_Type || "Normal",
+          returnItems,
+          damagedQuantity,
+          returnRemarks: record.Return_QC_Remarks || "",
 
           product: (record.items || [])
             .map((item) => item.Product_Name || "-")
@@ -382,16 +423,22 @@ const handleOpenPendingInspection = async () => {
   }
 };
 
-const totalInspections = qualityHistory.length;
+const normalQualityHistory = qualityHistory.filter(
+  (record) =>
+    record.inspectionType !== "Return" &&
+    record.result !== "Return Completed"
+);
 
-const totalPassed = qualityHistory.filter(
+const totalInspections = normalQualityHistory.length;
+
+const totalPassed = normalQualityHistory.filter(
   (record) =>
     record.result === "Passed" ||
     record.result === "Passed (After Recheck)" ||
     record.result === "Passed (After Reject)"
 ).length;
 
-const totalIssues = qualityHistory.filter(
+const totalIssues = normalQualityHistory.filter(
   (record) =>
     record.result === "Rejected" ||
     record.result === "Recheck"
@@ -763,6 +810,10 @@ const getQualityIssueReasons = (record) => {
 };
 
 const getQualityIssueDisplay = (record) => {
+  if (record.result === "Return Completed") {
+    return record.qualityIssue;
+  }
+
   if (record.result === "Passed") return "No Issue";
 
   let reasons = getQualityIssueReasons(record);
@@ -795,7 +846,11 @@ const filteredQualityHistory = qualityHistory.filter((record) => {
 
   if (
     activeHistoryCard === "Issues" &&
-    !["Rejected", "Recheck"].includes(record.result)
+    !["Rejected", "Recheck"].includes(record.result) &&
+    !(
+      record.result === "Return Completed" &&
+      record.damagedQuantity > 0
+    )
   ) {
     return false;
   }
@@ -943,6 +998,50 @@ const priorityOrders = qcOrders.filter((order) => {
 
 const priorityInspectionCount = priorityOrders.length;
 
+
+const filteredReturnOrders = returnOrders.filter((order) => {
+  const searchText = pendingSearch.trim().toLowerCase();
+
+  const productNames = (order.items || [])
+    .map((item) => item.Product_Name || "")
+    .join(" ")
+    .toLowerCase();
+
+  const matchesSearch =
+    String(order.Order_ID || "")
+      .toLowerCase()
+      .includes(searchText) ||
+    String(order.Customer_Name || order.Customer || "")
+      .toLowerCase()
+      .includes(searchText) ||
+    productNames.includes(searchText);
+
+  const matchesStatus =
+    pendingStatusFilter === "All" ||
+    order.Return_QC_Status === pendingStatusFilter;
+
+  return matchesSearch && matchesStatus;
+});
+
+const totalReturnPages = Math.max(
+  1,
+  Math.ceil(filteredReturnOrders.length / pendingRowsPerPage)
+);
+
+const currentReturnPage = Math.min(
+  pendingPage,
+  totalReturnPages
+);
+
+const returnStartIndex =
+  (currentReturnPage - 1) * pendingRowsPerPage;
+
+const paginatedReturnOrders = filteredReturnOrders.slice(
+  returnStartIndex,
+  returnStartIndex + pendingRowsPerPage
+);
+
+
 const filteredQCOrders = qcOrders.filter((order) => {
   const searchText = pendingSearch.toLowerCase();
 
@@ -1047,15 +1146,31 @@ const maxInspectionCount = Math.max(
   ...inspectionStatusData.map((item) => item.count)
 );
 
+const damagedReturnCount = qualityHistory
+  .filter((record) => record.result === "Return Completed")
+  .reduce((total, record) => {
+    const damagedProducts = new Set(
+      (record.returnItems || [])
+        .filter((item) => Number(item.Damaged_Quantity) > 0)
+        .map((item) => item.Product_Code || item.Product_Name)
+    );
+
+    return total + damagedProducts.size;
+  }, 0);
+
 const qualityIssueChartData = [
   "Wrong Product",
   "Quantity Mismatch",
   "Product Damaged",
   "Damaged Packaging",
-  "Expiry Issue"
+  "Expiry Issue",
+  "Damaged Return"
 ].map((name) => ({
   name,
-  count: commonIssueCounts[name] || 0
+  count:
+    name === "Damaged Return"
+      ? damagedReturnCount
+      : commonIssueCounts[name] || 0
 }));
 
 const maxQualityIssueCount = Math.max(
@@ -1064,6 +1179,18 @@ const maxQualityIssueCount = Math.max(
 );
 
 const filteredInspectionResults = inspectionResults.filter((result) => {
+    const isReturn =
+      result.inspectionType === "Return" ||
+      result.result === "Return Completed";
+
+  if (resultMode === "normal" && isReturn) {
+    return false;
+  }
+
+  if (resultMode === "return" && !isReturn) {
+    return false;
+  }
+
   const searchText = resultSearch.trim().toLowerCase();
 
   const matchesSearch =
@@ -1180,7 +1307,8 @@ const generateReport = (action) => {
         All: "All Inspection Results",
         Passed: "Passed Inspection Results",
         Rejected: "Rejected Inspection Results",
-        Recheck: "Recheck Inspection Results"
+        Recheck: "Recheck Inspection Results",
+        Return: "Return Inspection Results"
       }[resultReportType],
 
       head: [
@@ -1193,36 +1321,62 @@ const generateReport = (action) => {
       ],
 
       rows: inspectionResults
-        .filter((item) =>
-          resultReportType === "All" ||
-          item.result === resultReportType ||
-          (
-            resultReportType === "Passed" &&
-            [
-              "Passed (After Recheck)",
-              "Passed (After Reject)"
-            ].includes(item.result)
-          )
-        )
-        .map((item) => [
-          item.orderId,
-          item.customer,
-          item.product,
-          item.qty,
-          item.result,
-          item.remarks
-        ])
+      .filter((item) =>
+        resultReportType === "Return"
+          ? item.result === "Return Completed"
+          : item.result !== "Return Completed" &&
+            (
+              resultReportType === "All" ||
+              item.result === resultReportType ||
+              (
+                resultReportType === "Passed" &&
+                [
+                  "Passed (After Recheck)",
+                  "Passed (After Reject)"
+                ].includes(item.result)
+              )
+            )
+      )
+      .map((item) => [
+        item.orderId,
+        item.customer,
+        item.product,
+        item.qty,
+        item.result,
+        item.result === "Return Completed"
+          ? item.returnRemarks || "-"
+          : item.remarks
+      ])
     },
 
     qualityHistory: {
-      title: "Quality History",
-      head: ["Date", "Order ID", "Product", "Result", "Quality Issue"],
-      rows: qualityHistory.map((item) => [
-        item.date,
+      title:
+        activeHistoryCard === "Issues"
+          ? "Quality Issues"
+          : "Quality History",
+
+      head: [
+        "Date",
+        "Order ID",
+        "Product",
+        "Result",
+        "Quality Issue",
+        "QC Inspector"
+      ],
+
+      rows: (
+        ["All", "Passed", "Issues"].includes(activeHistoryCard)
+          ? filteredQualityHistory
+          : qualityHistory
+      ).map((item) => [
+        item.date && !Number.isNaN(new Date(item.date).getTime())
+          ? new Date(item.date).toLocaleString("en-GB")
+          : "-",
         item.orderId,
         item.product,
         item.result,
-        getQualityIssueDisplay(item)
+        getQualityIssueDisplay(item),
+        item.inspector
       ])
     }
   };
@@ -1340,11 +1494,15 @@ const renderReportButton = () => (
             <strong>Select Report Type</strong>
 
             {[
+
               { value: "All", label: "All Results" },
               { value: "Passed", label: "Passed" },
               { value: "Rejected", label: "Rejected" },
-              { value: "Recheck", label: "Recheck" }
+              { value: "Recheck", label: "Recheck" },
+              { value: "Return", label: "Return Inspection" }
+
             ].map((option) => (
+              
               <label key={option.value}>
                 <input
                   type="radio"
@@ -1376,6 +1534,267 @@ const renderReportButton = () => (
 
   </div>
 );
+
+
+const handleCompleteReturnInspection = async () => {
+  if (!selectedReturnInspection || isSavingReturn) return;
+
+  setIsSavingReturn(true);
+
+  try {
+    const orderRef = doc(
+      db,
+      "orders",
+      selectedReturnInspection.Order_ID
+    );
+
+    const inventorySnapshot = await getDocs(
+      collection(db, "inventory")
+    );
+
+    const inventory = inventorySnapshot.docs.map((d) => ({
+      ...d.data(),
+      id: d.id,
+    }));
+
+    const normalize = (value) =>
+      String(value || "").trim().toUpperCase();
+
+    await runTransaction(db, async (transaction) => {
+      const orderSnapshot = await transaction.get(orderRef);
+
+      if (!orderSnapshot.exists()) {
+        throw new Error("Order not found.");
+      }
+
+      const order = orderSnapshot.data();
+
+      if (
+        order.Delivery_Status !== "Returned" ||
+        !["Pending", "Inspecting"].includes(
+          order.Return_QC_Status
+        )
+      ) {
+        throw new Error("Return inspection is already completed or invalid.");
+      }
+
+      const alreadyDeducted =
+        Boolean(order.Delivered_At) ||
+        order.Stock_Status === "Deducted";
+
+      if (
+        !alreadyDeducted &&
+        order.Stock_Status !== "Reserved"
+      ) {
+        throw new Error("Order has no active stock reservation.");
+      }
+
+      const originalItems = order.items?.length
+        ? order.items
+        : [order];
+
+      if (
+        originalItems.length !== returnInspectionItems.length ||
+        originalItems.length === 0
+      ) {
+        throw new Error("Order items have changed.");
+      }
+
+      const stockChanges = new Map();
+
+      for (let i = 0; i < originalItems.length; i++) {
+        const original = originalItems[i];
+        const item = returnInspectionItems[i];
+
+        const qty = Number(original.Quantity);
+        const damaged = Number(item.Damaged_Quantity);
+        const good = qty - damaged;
+
+        if (
+          normalize(original.Product_Code) !==
+            normalize(item.Product_Code) ||
+          normalize(original.Product_Name) !==
+            normalize(item.Product_Name) ||
+          qty !== Number(item.Quantity) ||
+          !Number.isSafeInteger(qty) ||
+          qty <= 0 ||
+          !Number.isSafeInteger(damaged) ||
+          damaged < 0 ||
+          damaged > qty
+        ) {
+          throw new Error("Invalid inspection quantity or product.");
+        }
+
+        const code = normalize(item.Product_Code);
+        const name = normalize(item.Product_Name);
+
+        const matches = inventory.filter((product) =>
+          code
+            ? normalize(product.Product_Code) === code
+            : normalize(product.Product_Name) === name
+        );
+
+        if (matches.length !== 1) {
+          throw new Error(
+            "Inventory product missing or ambiguous: " +
+            item.Product_Name
+          );
+        }
+
+        const product = matches[0];
+
+        const previous = stockChanges.get(product.id) || {
+          quantity: 0,
+          damaged: 0,
+          good: 0,
+        };
+
+        stockChanges.set(product.id, {
+          quantity: previous.quantity + qty,
+          damaged: previous.damaged + damaged,
+          good: previous.good + good,
+        });
+      }
+
+      const stockUpdates = [];
+
+      // READ ALL INVENTORY DOCUMENTS FIRST
+      for (const [productId, change] of stockChanges) {
+        const productRef = doc(
+          db,
+          "inventory",
+          productId
+        );
+
+        const snapshot = await transaction.get(productRef);
+
+        if (
+          !snapshot.exists() ||
+          snapshot.data().Is_Deleted
+        ) {
+          throw new Error("Inventory product unavailable.");
+        }
+
+        const product = snapshot.data();
+
+        const current = Number(product.Current_Stock);
+        const reserved = Number(product.Reserved_Stock || 0);
+
+        if (
+          !Number.isSafeInteger(current) ||
+          !Number.isSafeInteger(reserved) ||
+          current < reserved ||
+          reserved < 0
+        ) {
+          throw new Error("Invalid inventory balance.");
+        }
+
+        if (
+          !alreadyDeducted &&
+          reserved < change.quantity
+        ) {
+          throw new Error(
+            "Insufficient reserved stock: " +
+            product.Product_Name
+          );
+        }
+
+        const newCurrent = alreadyDeducted
+          ? current + change.good
+          : current - change.damaged;
+
+        const newReserved = alreadyDeducted
+          ? reserved
+          : reserved - change.quantity;
+
+        const newAvailable = newCurrent - newReserved;
+
+        if (
+          newCurrent < 0 ||
+          newReserved < 0 ||
+          newAvailable < 0
+        ) {
+          throw new Error("Invalid stock balance.");
+        }
+
+        stockUpdates.push({
+          productRef,
+          product,
+          current,
+          newCurrent,
+          newReserved,
+          newAvailable,
+        });
+      }
+
+      // UPDATE INVENTORY AND STOCK HISTORY
+      for (const stock of stockUpdates) {
+        transaction.update(stock.productRef, {
+          Current_Stock: stock.newCurrent,
+          Reserved_Stock: stock.newReserved,
+          Available_Stock: stock.newAvailable,
+          Last_Updated: serverTimestamp(),
+        });
+
+        if (stock.newCurrent !== stock.current) {
+          recordStockHistory(
+            transaction,
+            stock.product,
+            stock.current,
+            stock.newCurrent,
+            alreadyDeducted
+              ? "Stock Return"
+              : "Damaged Return",
+            "qc001"
+          );
+        }
+      }
+
+      const inspectedAt = new Date().toISOString();
+
+      // SAVE RETURN INSPECTION RESULT
+      transaction.update(orderRef, {
+        Return_QC_Status: "Completed",
+        Return_QC_Items: returnInspectionItems,
+        Return_QC_Remarks: returnRemarks.trim(),
+        Return_QC_Completed_At: inspectedAt,
+        Return_QC_Inspector: "qc001",
+        Return_QC_Viewed: true,
+        Stock_Status: "Return Completed",
+      });
+
+      const inspectionRef = doc(
+        collection(db, "qc_inspections")
+      );
+
+      transaction.set(inspectionRef, {
+        Order_ID: order.Order_ID,
+        Customer_Name: order.Customer_Name || "-",
+        items: originalItems,
+        Inspection_Type: "Return",
+        QC_Result: "Return Completed",
+        QC_Inspected_At: inspectedAt,
+        Inspector: "qc001",
+        Return_QC_Items: returnInspectionItems,
+        Return_QC_Remarks: returnRemarks.trim(),
+      });
+    });
+
+    setSelectedReturnInspection(null);
+    setReturnInspectionItems([]);
+    setReturnRemarks("");
+
+    alert("Return inspection completed successfully.");
+
+  } catch (error) {
+    console.error("Return inspection error:", error);
+    alert(error.message || "Failed to complete return inspection.");
+
+  } finally {
+    setIsSavingReturn(false);
+  }
+};
+
 
   return (
 
@@ -1910,15 +2329,51 @@ const renderReportButton = () => (
 
             {/* INSPECTION TABLE */}
 
-              <div className="qc-section-header">
+              
+            <div className="qc-section-header qc-inspection-header">
+              <div>
+                <h3>
+                  {inspectionMode === "normal"
+                    ? "Orders Awaiting Inspection"
+                    : "Returned Orders Awaiting Inspection"}
+                </h3>
+              </div>
 
-                <div>
-                  <h3>
-                    Orders Awaiting Inspection
-                  </h3>
-                </div>
+              <div className="qc-inspection-toggle">
+                <button
+                  type="button"
+                  className={inspectionMode === "normal" ? "active" : ""}
+                  onClick={() => {
+                    setInspectionMode("normal");
+                    setPendingPage(1);
+                    setPendingSearch("");
+                    setPendingStatusFilter("All");
+                    setShowPriorityOnly(false);
+                    setSelectedInspection(null);
+                  }}
+                >
+                  Normal
+                </button>
+
+                
+                <button
+                  type="button"
+                  className={inspectionMode === "return" ? "active" : ""}
+                  onClick={() => {
+                    setInspectionMode("return");
+                    setPendingPage(1);
+                    setPendingSearch("");
+                    setPendingStatusFilter("All");
+                    setShowPriorityOnly(false);
+                    setSelectedInspection(null);
+                  }}
+                >
+                  Return ({returnOrders.length})
+                </button>
 
               </div>
+            </div>
+
 
 
               <div className="qc-pending-filters">
@@ -1942,14 +2397,26 @@ const renderReportButton = () => (
                   }}
                 >
                   <option value="All">All Inspection Status</option>
-                  <option value="Pending">Waiting QC</option>
+
+                  <option value="Pending">
+                    {inspectionMode === "return"
+                      ? "Waiting Return QC"
+                      : "Waiting QC"}
+                  </option>
+
                   <option value="Inspecting">Inspecting</option>
-                  <option value="Recheck">Recheck</option>
-                  <option value="Priority">Priority Inspection</option>
+
+                  {inspectionMode === "normal" && (
+                    <>
+                      <option value="Recheck">Recheck</option>
+                      <option value="Priority">Priority Inspection</option>
+                    </>
+                  )}
                 </select>
 
               </div>
 
+              {inspectionMode === "normal" ? (
               <div className="qc-panel qc-pending-table-panel">
 
                 <table
@@ -2226,11 +2693,313 @@ const renderReportButton = () => (
 
               </div>
 
+            
             </div>
+          ) : (
+            <div className="qc-panel qc-pending-table-panel">
+
+              <table className="qc-pending-table">
+                <thead>
+                  <tr>
+                    <th>Returned At</th>
+                    <th>Order ID</th>
+                    <th>Customer</th>
+                    <th>Product</th>
+                    <th>Qty</th>
+                    <th>Operator</th>
+                    <th>Inspection Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {paginatedReturnOrders.map((order) => (
+                    <tr key={order.Order_ID}>
+
+                      <td>
+                        {order.Delivery_Updated_At
+                          ? new Date(
+                              order.Delivery_Updated_At
+                            ).toLocaleString("en-GB")
+                          : "-"}
+                      </td>
+
+                      <td>{order.Order_ID}</td>
+
+                      <td>
+                        {order.Customer_Name || order.Customer || "-"}
+                      </td>
+
+                      <td>
+                        {(order.items || []).map((item, index) => (
+                          <div key={index} style={{ marginBottom: "8px" }}>
+                            {item.Product_Name || "-"}
+                          </div>
+                        ))}
+                      </td>
+
+                      <td>
+                        {(order.items || []).map((item, index) => (
+                          <div key={index} style={{ marginBottom: "8px" }}>
+                            {item.Quantity || 0}
+                          </div>
+                        ))}
+                      </td>
+
+                      <td>Operator 01</td>
+
+                      <td>
+                        <span className={
+                          order.Return_QC_Status === "Inspecting"
+                            ? "qc-status qc-blue-status"
+                            : "qc-status qc-yellow-status"
+                        }>
+                          {order.Return_QC_Status === "Inspecting"
+                            ? "Inspecting"
+                            : "Waiting Return QC"}
+                        </span>
+                      </td>
+
+                      <td>
+                        
+                      <button
+                        className="qc-action-btn"
+                        onClick={() => {
+                          const items = order.items?.length
+                            ? order.items
+                            : [order];
+
+                          setSelectedReturnInspection(order);
+
+                          setReturnInspectionItems(
+                            items.map((item) => ({
+                              Product_Code: item.Product_Code || "",
+                              Product_Name: item.Product_Name || "",
+                              Quantity: Number(item.Quantity || 0),
+                              Damaged_Quantity: 0,
+                              Good_Quantity: Number(item.Quantity || 0),
+                            }))
+                          );
+
+                          setReturnRemarks("");
+                        }}
+                      >
+                        Inspect Return
+                      </button>
+
+                      </td>
+
+                    </tr>
+                  ))}
+
+                  {paginatedReturnOrders.length === 0 && (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: "center" }}>
+                        No returned orders awaiting inspection.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+
+              <div className="qc-pending-pagination">
+                <span>
+                  Showing{" "}
+                  {filteredReturnOrders.length === 0
+                    ? 0
+                    : returnStartIndex + 1}
+                  {"–"}
+                  {Math.min(
+                    returnStartIndex + pendingRowsPerPage,
+                    filteredReturnOrders.length
+                  )}
+                  {" of "}
+                  {filteredReturnOrders.length} orders
+                </span>
+
+                <div className="qc-pending-page-controls">
+                  <button
+                    disabled={currentReturnPage === 1}
+                    onClick={() =>
+                      setPendingPage(currentReturnPage - 1)
+                    }
+                  >
+                    {"<"}
+                  </button>
+
+                  <span>
+                    {currentReturnPage} / {totalReturnPages}
+                  </span>
+
+                  <button
+                    disabled={currentReturnPage === totalReturnPages}
+                    onClick={() =>
+                      setPendingPage(currentReturnPage + 1)
+                    }
+                  >
+                    {">"}
+                  </button>
+                </div>
+              </div>
+
+            </div>
+          )}
           </>
         )}
 
+
+        {selectedReturnInspection && (
+          <div className="qc-return-overlay">
+            <div className="qc-return-modal">
+
+              <div className="qc-return-header">
+                <h2>Return Inspection</h2>
+
+                <button
+                  className="qc-return-close"
+                  onClick={() => setSelectedReturnInspection(null)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="qc-return-info">
+                <div>
+                  <span>Order ID</span>
+                  <strong>
+                    {selectedReturnInspection.Order_ID}
+                  </strong>
+                </div>
+
+                <div>
+                  <span>Customer</span>
+                  <strong>
+                    {selectedReturnInspection.Customer_Name || "-"}
+                  </strong>
+                </div>
+              </div>
+
+              <h3>Returned Product Inspection</h3>
+
+              <table className="qc-return-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Qty</th>
+                    <th>Good</th>
+                    <th>Damaged</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {returnInspectionItems.map((item, index) => (
+                    <tr key={index}>
+                      <td>{item.Product_Name}</td>
+
+                      <td>{item.Quantity}</td>
+
+                      <td className="qc-return-good">
+                        {item.Good_Quantity}
+                      </td>
+
+                      <td>
+                        <select
+                          value={item.Damaged_Quantity}
+                          onChange={(e) => {
+                            const damaged = Number(e.target.value);
+
+                            setReturnInspectionItems((previous) =>
+                              previous.map((product, i) =>
+                                i === index
+                                  ? {
+                                      ...product,
+                                      Damaged_Quantity: damaged,
+                                      Good_Quantity:
+                                        product.Quantity - damaged,
+                                    }
+                                  : product
+                              )
+                            );
+                          }}
+                        >
+                          {Array.from(
+                            { length: item.Quantity + 1 },
+                            (_, quantity) => (
+                              <option key={quantity} value={quantity}>
+                                {quantity}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="qc-return-remarks">
+                <label>Inspection Remarks</label>
+
+                <textarea
+                  value={returnRemarks}
+                  onChange={(e) => setReturnRemarks(e.target.value)}
+                  placeholder="Enter remarks about returned products..."
+                  rows={3}
+                />
+              </div>
+
+              <div className="qc-return-summary">
+                <h3>Stock Update Summary</h3>
+
+                <div className="qc-return-good">
+                  <span>Good Condition</span>
+
+                  <strong>
+                    {returnInspectionItems.reduce(
+                      (total, item) => total + item.Good_Quantity,
+                      0
+                    )} units
+                  </strong>
+                </div>
+
+                <div className="qc-return-damaged">
+                  <span>Damaged — Stock Deduction</span>
+
+                  <strong>
+                    {returnInspectionItems.reduce(
+                      (total, item) => total + item.Damaged_Quantity,
+                      0
+                    )} units
+                  </strong>
+                </div>
+              </div>
+
+              <div className="qc-return-footer">
+                <button
+                  className="qc-return-cancel"
+                  onClick={() => setSelectedReturnInspection(null)}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  className="qc-return-complete"
+                  onClick={handleCompleteReturnInspection}
+                  disabled={isSavingReturn}
+                >
+                  {isSavingReturn
+                    ? "Saving..."
+                    : "Complete Return Inspection"}
+                </button>
+              </div>
+
+            </div>
+          </div>
+        )}
+
+
         {selectedInspection && (
+
           <div
             ref={inspectionFormRef}
             className="qc-panel qc-inspection-panel"
@@ -2799,9 +3568,43 @@ const renderReportButton = () => (
 
             {/* RESULT TABLE */}
 
-            <div className="qc-section-header">
+            <div className="qc-section-header qc-inspection-header">
               <div>
-                <h3>Inspection Records</h3>
+                <h3>
+                  {resultMode === "normal"
+                    ? "Inspection Records"
+                    : "Return Inspection Records"}
+                </h3>
+              </div>
+
+              <div className="qc-inspection-toggle">
+                <button
+                  type="button"
+                  className={resultMode === "normal" ? "active" : ""}
+                  onClick={() => {
+                    setResultMode("normal");
+                    setResultPage(1);
+                    setResultSearch("");
+                    setResultStatusFilter("All");
+                    setSelectedResult(null);
+                  }}
+                >
+                  Normal
+                </button>
+
+                <button
+                  type="button"
+                  className={resultMode === "return" ? "active" : ""}
+                  onClick={() => {
+                    setResultMode("return");
+                    setResultPage(1);
+                    setResultSearch("");
+                    setResultStatusFilter("All");
+                    setSelectedResult(null);
+                  }}
+                >
+                  Return
+                </button>
               </div>
             </div>
 
@@ -3547,7 +4350,7 @@ const renderReportButton = () => (
                   <path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4" />
                 </svg>
 
-                <h2>{totalInspections}</h2>
+                <h2>{qualityHistory.length}</h2>
                 <strong>Quality Records</strong>
               </div>
 
@@ -3597,8 +4400,12 @@ const renderReportButton = () => (
               <button
                 className="qc-history-details-btn"
                 onClick={() => {
-                  setActiveHistoryCard("Recurring");
-                  setShowRecurringDetails(true);
+                  setActiveHistoryCard("Issues");
+                  setShowRecurringDetails(false);
+                  setHistorySearch("");
+                  setHistoryResultFilter("All");
+                  setHistoryIssueFilter("All");
+                  setHistoryPage(1);
                 }}
               >
                 View Issues
@@ -3633,13 +4440,14 @@ const renderReportButton = () => (
                     value={historyResultFilter}
                     onChange={(e) => setHistoryResultFilter(e.target.value)}
                   >
-              <option value="All">All Results</option>
-              <option value="Passed">Passed</option>
-              <option value="Passed (After Recheck)">Passed (After Recheck)</option>
-              <option value="Passed (After Reject)">Passed (After Reject)</option>
-              <option value="Rejected">Rejected</option>
-              <option value="Recheck">Recheck</option>
-            </select>
+                    <option value="All">All Results</option>
+                    <option value="Passed">Passed</option>
+                    <option value="Passed (After Recheck)">Passed (After Recheck)</option>
+                    <option value="Passed (After Reject)">Passed (After Reject)</option>
+                    <option value="Rejected">Rejected</option>
+                    <option value="Recheck">Recheck</option>
+                    <option value="Return Completed">Return Completed</option>
+                  </select>
 
             <select
               value={historyIssueFilter}
@@ -3651,6 +4459,8 @@ const renderReportButton = () => (
               <option value="Wrong Product">Wrong Product</option>
               <option value="Product Damaged">Product Damaged</option>
               <option value="Expiry Issue">Expiry Issue</option>
+              <option value="Damaged Return">Damaged Return</option>
+              <option value="Returned in Good Condition">Returned in Good Condition</option>
               <option value="No Issue">No Issue</option>
             </select>
 
@@ -3701,7 +4511,8 @@ const renderReportButton = () => (
                                 : [
                                     "Passed",
                                     "Passed (After Recheck)",
-                                    "Passed (After Reject)"
+                                    "Passed (After Reject)",
+                                    "Return Completed"
                                   ].includes(record.result)
                                 ? "qc-status qc-green-status"
                                 : "qc-status qc-red-status"
@@ -3726,7 +4537,18 @@ const renderReportButton = () => (
                         <td>{record.inspector}</td>
 
                         <td>
-                          <button className="qc-action-btn">
+                          <button
+                            className="qc-action-btn"
+                            onClick={() => {
+                              const matchingResult = inspectionResults.find(
+                                (item) => item.id === record.id
+                              );
+
+                              if (matchingResult) {
+                                setSelectedResult(matchingResult);
+                              }
+                            }}
+                          >
                             View
                           </button>
                         </td>
@@ -4182,7 +5004,7 @@ const renderReportButton = () => (
         </>
         )}
 
-        {activePage === "results" && selectedResult && (
+        {selectedResult && (
           <div
             className="qc-result-modal-overlay"
             onClick={() => setSelectedResult(null)}
@@ -4196,7 +5018,11 @@ const renderReportButton = () => (
             >
 
               <div className="qc-result-modal-header">
-                <h2>Inspection Details</h2>
+                <h2>
+                  {selectedResult.result === "Return Completed"
+                    ? "Return Inspection Details"
+                    : "Inspection Details"}
+                </h2>
 
                 <button
                   className="qc-result-modal-x"
@@ -4210,7 +5036,8 @@ const renderReportButton = () => (
                 <h3>{selectedResult.orderId}</h3>
 
                 <span className={`qc-status ${
-                  selectedResult.result.startsWith("Passed")
+                  selectedResult.result.startsWith("Passed") ||
+                  selectedResult.result === "Return Completed"
                     ? "qc-green-status"
                     : selectedResult.result === "Recheck"
                     ? "qc-yellow-status"
@@ -4252,9 +5079,48 @@ const renderReportButton = () => (
 
               </div>
 
-              <h3>Product Inspection</h3>
+              <h3>
+                {selectedResult.result === "Return Completed"
+                  ? "Returned Product Inspection"
+                  : "Product Inspection"}
+              </h3>
 
-              {selectedResult.productInspections.length > 0 ? (
+              {selectedResult.result === "Return Completed" ? (
+                <table className="qc-return-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Qty</th>
+                      <th>Good</th>
+                      <th>Damaged</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {(selectedResult.returnItems || []).map((item, index) => (
+                      <tr key={index}>
+                        <td>{item.Product_Name}</td>
+                        <td>{item.Quantity}</td>
+
+                        <td style={{ color: "#15803D", fontWeight: 600 }}>
+                          {Number(item.Quantity) -
+                            Number(item.Damaged_Quantity)}
+                        </td>
+
+                        <td style={{ color: "#DC2626", fontWeight: 600 }}>
+                          {item.Damaged_Quantity}
+                        </td>
+                      </tr>
+                    ))}
+
+                    {!selectedResult.returnItems?.length && (
+                      <tr>
+                        <td colSpan={4}>Return details not recorded.</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              ) : selectedResult.productInspections.length > 0 ? (
                 selectedResult.productInspections.map((product, index) => (
                   <div className="qc-result-product-card" key={index}>
 
@@ -4305,7 +5171,9 @@ const renderReportButton = () => (
               <h3>Remarks</h3>
 
               <div className="qc-result-remarks">
-                {selectedResult.remarks}
+                {selectedResult.result === "Return Completed"
+                  ? selectedResult.returnRemarks || "-"
+                  : selectedResult.remarks}
               </div>
 
               <div className="qc-result-modal-footer">
