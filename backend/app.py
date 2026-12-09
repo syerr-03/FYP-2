@@ -254,10 +254,10 @@ def predict_demand():
                 X_scaled = scaler_X.transform(X_future)
                 X_lstm = X_scaled.reshape(1, 12, 1)
 
-                prediction_scaled = model.predict(
+                prediction_scaled = model(
                     X_lstm,
-                    verbose=0
-                )
+                    training=False
+                ).numpy()
 
                 prediction = scaler_y.inverse_transform(
                     prediction_scaled
