@@ -1,0 +1,9 @@
+firebase-service-account.json
+__pycache__/
+**/__pycache__/
+*.pyc
+.env
+.env.*
+.venv/
+.venv_new/
+.git/
